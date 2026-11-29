@@ -1,0 +1,364 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#16202B">
+<title>MAC &amp; Serial Scan Station</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@600;800&family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+/* Layout: a workstation. Left = the image of the label with every barcode outlined, then the box in hand.
+   Right = the running log. Sources (camera, photo, keyboard scanner, DS3678 imager) feed one decoder. */
+:root {
+  --bg: #EDF0F3; --surface: #FFFFFF; --sunk: #F5F7F9; --ink: #16202B; --muted: #5A6774; --line: #D2D9E0;
+  --accent: #C8460E; --accent-soft: #FFE9DD; --ok: #237A37; --ok-soft: #DDF3E2;
+  --warn: #9A6500; --warn-soft: #FFF1D1; --bad: #B42323; --bad-soft: #FDE2E2;
+  --stage: #0E1318; --stage-ink: #C9D3DC;
+  --f-display: "Archivo", "Helvetica Neue", Arial, sans-serif;
+  --f-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --f-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Consolas, monospace;
+  --r: 6px;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #10151B; --surface: #18202A; --sunk: #131A22; --ink: #E5EBF1; --muted: #93A0AD; --line: #2A3643;
+    --accent: #FF7B3F; --accent-soft: #3A2116; --ok: #5ACB72; --ok-soft: #173322; --warn: #F0B84A; --warn-soft: #3A2D12;
+    --bad: #FF7070; --bad-soft: #3D1A1A; --stage: #070A0D; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #10151B; --surface: #18202A; --sunk: #131A22; --ink: #E5EBF1; --muted: #93A0AD; --line: #2A3643;
+  --accent: #FF7B3F; --accent-soft: #3A2116; --ok: #5ACB72; --ok-soft: #173322; --warn: #F0B84A; --warn-soft: #3A2D12;
+  --bad: #FF7070; --bad-soft: #3D1A1A; --stage: #070A0D; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html { padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); }
+[hidden] { display: none !important; }
+body { margin: 0; }
+body {
+  background: var(--bg); color: var(--ink); font-family: var(--f-body); font-size: 15px; line-height: 1.45;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 18px 40px;
+}
+.wrap { max-width: 1280px; margin: 0 auto; display: flex; flex-direction: column; gap: 18px; }
+h1, h2 { font-family: var(--f-display); margin: 0; text-wrap: balance; }
+h1 { font-size: 1.45rem; font-weight: 800; letter-spacing: -0.01em; }
+h2 { font-size: 0.78rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
+button, .btn {
+  font: inherit; font-size: 0.88rem; font-weight: 500; color: var(--ink); background: var(--surface);
+  border: 1px solid var(--line); border-radius: var(--r); padding: 7px 12px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+}
+button:hover, .btn:hover { border-color: var(--muted); }
+button.primary, .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.danger { color: var(--bad); }
+button:disabled { opacity: .5; cursor: default; }
+button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible, .btn:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+button.small { padding: 3px 8px; font-size: 0.8rem; }
+
+header.top { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px; justify-content: space-between; }
+.brand { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.brand p { margin: 0; color: var(--muted); font-size: 0.9rem; }
+
+.tabs { display: flex; gap: 4px; padding: 4px; background: var(--sunk); border: 1px solid var(--line); border-radius: 8px; flex-wrap: wrap; }
+.tabs button { border: 0; background: transparent; padding: 6px 12px; color: var(--muted); }
+.tabs button[aria-selected="true"] { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,.12); font-weight: 600; }
+
+.grid { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 18px; align-items: start; }
+@media (max-width: 960px) { .grid { grid-template-columns: minmax(0, 1fr); } }
+.col { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 16px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.panel-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.note { font-size: 0.8rem; color: var(--muted); }
+
+/* Stage: the image with outlines */
+.stage { position: relative; background: var(--stage); border-radius: 8px; overflow: hidden; aspect-ratio: 4 / 3; max-width: 100%; max-height: 64vh; width: 100%; display: grid; place-items: center; }
+.stage video, .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.stage svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.stage .placeholder { color: var(--stage-ink); text-align: center; padding: 24px; display: flex; flex-direction: column; gap: 10px; align-items: center; max-width: 46ch; position: relative; }
+.stage .placeholder b { font-family: var(--f-display); font-size: 1.05rem; }
+.stage.saved { animation: savedflash .7s ease-out; }
+@keyframes savedflash { from { box-shadow: inset 0 0 0 8px #5ACB72; } to { box-shadow: inset 0 0 0 0 rgba(90,203,114,0); } }
+.stage .savedbar { position: absolute; left: 0; right: 0; bottom: 0; background: rgba(35,122,55,.92); color: #fff; font-family: var(--f-mono); font-size: 0.9rem; font-weight: 600; padding: 8px 12px; text-align: center; overflow-wrap: anywhere; }
+@media (max-width: 640px) { .stage { aspect-ratio: 3 / 4; max-height: 62vh; } }
+.zoom { display: inline-flex; align-items: center; gap: 8px; font-size: 0.85rem; color: var(--muted); }
+.zoom input { width: 140px; }
+.stage .badge { position: absolute; left: calc(10px + env(safe-area-inset-left, 0px) * 0); top: 10px; background: rgba(0,0,0,.6); color: #fff; font-size: 0.78rem; padding: 4px 9px; border-radius: 999px; }
+.poly { fill: rgba(255,255,255,.06); stroke-width: 3; vector-effect: non-scaling-stroke; cursor: pointer; }
+.poly.mac { stroke: #FF7B3F; fill: rgba(255,123,63,.18); }
+.poly.sn { stroke: #5ACB72; fill: rgba(90,203,114,.18); }
+.poly.cand { stroke: #F0B84A; fill: rgba(240,184,74,.15); stroke-dasharray: 8 5; }
+.poly.ign, .poly.extra, .poly.unk { stroke: #8A96A3; }
+.poly.sel { stroke-width: 5; fill: rgba(255,255,255,.22); }
+.plabel { font-family: var(--f-mono); font-weight: 600; paint-order: stroke; stroke: rgba(0,0,0,.75); stroke-width: 4px; fill: #fff; pointer-events: none; }
+.controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.controls select { font: inherit; font-size: 0.85rem; padding: 6px 8px; border-radius: var(--r); border: 1px solid var(--line); background: var(--surface); color: var(--ink); max-width: 100%; }
+.btn input[type=file] { display: none; }
+.prompt { margin: 0; padding: 10px 12px; border-radius: var(--r); background: var(--warn-soft); color: var(--ink); border: 1px solid var(--warn); font-size: 0.9rem; }
+.info { margin: 0; padding: 10px 12px; border-radius: var(--r); background: var(--sunk); color: var(--ink); border: 1px solid var(--line); font-size: 0.88rem; }
+
+/* Box in hand */
+.slots { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+.slot { border: 2px dashed var(--line); border-radius: 8px; padding: 10px 14px; display: flex; flex-direction: column; gap: 2px; background: var(--sunk); min-width: 0; }
+.slot.filled { border-style: solid; border-color: var(--accent); background: var(--accent-soft); }
+.slot.sn.filled { border-color: var(--ok); background: var(--ok-soft); }
+.slot-label { display: flex; justify-content: space-between; gap: 8px; font-size: 0.72rem; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); }
+.slot-value { font-family: var(--f-mono); font-size: 1.3rem; font-weight: 600; overflow-wrap: anywhere; min-height: 1.9rem; }
+.slot-value.empty { color: var(--muted); font-weight: 400; font-size: 0.98rem; padding-top: 4px; }
+.slot-meta { font-size: 0.78rem; color: var(--muted); font-family: var(--f-mono); min-height: 1.1rem; }
+.row-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+
+.codes { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.codes li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 7px 6px; border-top: 1px solid var(--line); border-radius: 4px; }
+.codes li:first-child { border-top: 0; }
+.codes li.sel { background: var(--sunk); outline: 2px solid var(--accent); }
+.codes .raw { font-family: var(--f-mono); font-size: 0.88rem; overflow-wrap: anywhere; }
+.codes .sub { font-size: 0.75rem; color: var(--muted); }
+.codes .btns { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.chip { font-size: 0.7rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; padding: 2px 7px; border-radius: 4px; white-space: nowrap; border: 1px solid transparent; }
+.chip.mac { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+.chip.sn { background: var(--ok-soft); color: var(--ok); border-color: var(--ok); }
+.chip.ign, .chip.extra, .chip.ex { background: var(--sunk); color: var(--muted); border-color: var(--line); }
+.chip.unk, .chip.dup, .chip.cand { background: var(--warn-soft); color: var(--warn); border-color: var(--warn); }
+.empty-note { color: var(--muted); font-size: 0.88rem; margin: 0; }
+
+#kbInput { width: 100%; font-family: var(--f-mono); font-size: 1rem; padding: 10px 12px; border-radius: var(--r); border: 2px solid var(--line); background: var(--sunk); color: var(--ink); }
+.pill { display: inline-flex; align-items: center; gap: 8px; font-size: 0.82rem; font-weight: 600; padding: 5px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); }
+.pill .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.pill.live { color: var(--ok); border-color: var(--ok); background: var(--ok-soft); }
+.pill.live .dot { background: var(--ok); }
+.pill.paused { color: var(--warn); border-color: var(--warn); background: var(--warn-soft); }
+.pill.paused .dot { background: var(--warn); }
+
+/* Log */
+.stats { display: flex; gap: 16px; flex-wrap: wrap; font-size: 0.85rem; color: var(--muted); }
+.stats b { color: var(--ink); font-variant-numeric: tabular-nums; }
+.exports { display: flex; gap: 8px; flex-wrap: wrap; }
+.tablewrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; max-height: 620px; overflow-y: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+th { position: sticky; top: 0; background: var(--sunk); text-align: left; font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); font-weight: 600; padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+td { padding: 7px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; vertical-align: middle; }
+tr:last-child td { border-bottom: 0; }
+tr.example td { color: var(--muted); }
+tr.new td { animation: rowin .8s ease-out; }
+@keyframes rowin { from { background: var(--ok-soft); } }
+td.copy { cursor: copy; font-family: var(--f-mono); font-variant-numeric: tabular-nums; }
+td.copy:hover { text-decoration: underline; text-decoration-color: var(--accent); }
+td.num { color: var(--muted); font-variant-numeric: tabular-nums; }
+td.acts { text-align: right; }
+td.acts button { margin-left: 4px; }
+#copybox { width: 100%; min-height: 90px; font-family: var(--f-mono); font-size: 0.8rem; border: 1px solid var(--line); border-radius: var(--r); background: var(--sunk); color: var(--ink); padding: 8px; }
+
+details { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+summary { cursor: pointer; padding: 12px 16px; font-weight: 600; font-family: var(--f-display); }
+.dbody { padding: 0 16px 16px; display: flex; flex-direction: column; gap: 12px; max-width: 82ch; }
+.dbody p, .dbody li { margin: 0; }
+.dbody ul, .dbody ol { margin: 0; padding-left: 1.2rem; display: flex; flex-direction: column; gap: 6px; }
+.dbody h3 { margin: 6px 0 0; font-size: 0.95rem; font-family: var(--f-display); font-weight: 600; }
+code { font-family: var(--f-mono); font-size: 0.88em; background: var(--sunk); padding: 1px 5px; border-radius: 4px; border: 1px solid var(--line); }
+.settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; max-width: none; }
+.field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.field label { font-size: 0.8rem; font-weight: 600; }
+.field .hint { font-size: 0.76rem; color: var(--muted); }
+.field input[type=text], .field select { font: inherit; font-size: 0.9rem; padding: 7px 9px; border: 1px solid var(--line); border-radius: var(--r); background: var(--sunk); color: var(--ink); width: 100%; }
+.field input.mono { font-family: var(--f-mono); }
+.field input.invalid { border-color: var(--bad); }
+.check { display: flex; gap: 8px; align-items: center; font-size: 0.88rem; }
+.toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(18px + env(safe-area-inset-bottom, 0px)); background: var(--ink); color: var(--bg); padding: 8px 16px; border-radius: var(--r); font-size: 0.88rem; opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 20; max-width: calc(100% - 32px); }
+.toast.show { opacity: 1; }
+@media (prefers-reduced-motion: reduce) { tr.new td { animation: none; } .toast { transition: none; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div class="brand">
+      <h1>MAC &amp; Serial Scan Station</h1>
+      <p>Point a camera at the label. Every barcode is read; the MAC and serial are picked out.</p>
+    </div>
+    <div class="tabs" role="tablist" aria-label="Image source">
+      <button role="tab" id="tab-camera" data-src="camera" type="button">Camera</button>
+      <button role="tab" id="tab-photo" data-src="photo" type="button">Photo</button>
+      <button role="tab" id="tab-imager" data-src="imager" type="button">DS3678 imager</button>
+      <button role="tab" id="tab-keyboard" data-src="keyboard" type="button">Scanner (keyboard)</button>
+    </div>
+  </header>
+
+  <div class="grid">
+    <div class="col">
+      <section class="panel" aria-label="Label image">
+        <div class="stage" id="stage">
+          <video id="video" playsinline muted hidden></video>
+          <canvas id="still" hidden></canvas>
+          <svg id="overlay" hidden></svg>
+          <div class="placeholder" id="placeholder"></div>
+          <span class="badge" id="badge" hidden></span>
+          <div class="savedbar" id="savedBar" hidden></div>
+        </div>
+
+        <div class="controls" id="ctl-camera" hidden>
+          <button id="camStart" class="primary" type="button">Start camera</button>
+          <button id="camStop" type="button" hidden>Stop</button>
+          <button id="camResume" class="primary" type="button" hidden>Next box</button>
+          <button id="camTorch" type="button" hidden>Light</button>
+          <label class="zoom" id="camZoomWrap" hidden>Zoom <input id="camZoom" type="range" min="1" max="4" step="0.1" value="1"></label>
+          <select id="camSelect" aria-label="Camera" hidden></select>
+          <label class="check"><input id="camPause" type="checkbox"> Pause after each box</label>
+        </div>
+        <div class="controls" id="ctl-photo" hidden>
+          <label class="btn primary">Take or choose photo<input id="photoInput" type="file" accept="image/*" capture="environment"></label>
+          <span class="note">You can also drop an image here or paste one.</span>
+        </div>
+        <div class="controls" id="ctl-imager" hidden>
+          <input id="bridgeUrl" type="text" class="mono" style="font-family:var(--f-mono);font-size:.85rem;padding:6px 8px;border:1px solid var(--line);border-radius:var(--r);background:var(--sunk);color:var(--ink);min-width:0;flex:1 1 200px" aria-label="Helper address" placeholder="http://localhost:8737">
+          <button id="bridgeConnect" class="primary" type="button">Connect</button>
+          <button id="bridgeShoot" type="button" hidden title="Same as pulling the trigger">Take picture</button>
+          <span class="note" id="bridgeStatus">Not connected</span>
+        </div>
+        <div id="ctl-keyboard" hidden style="display:flex;flex-direction:column;gap:8px">
+          <div class="controls"><span id="kbStatus" class="pill paused"><span class="dot"></span><span id="kbText">Click the page to receive scans</span></span></div>
+          <input id="kbInput" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Or type a code and press Enter" aria-label="Type a code">
+        </div>
+
+        <p id="prompt" class="prompt" role="alert" hidden></p>
+      </section>
+
+      <section class="panel" aria-labelledby="boxH">
+        <div class="panel-head">
+          <h2 id="boxH">Box in hand</h2>
+          <div class="row-actions">
+            <button id="swapCur" class="small" type="button">Swap</button>
+            <button id="saveCur" class="small" type="button">Save as is</button>
+            <button id="clearCur" class="small" type="button">Clear</button>
+          </div>
+        </div>
+        <div class="slots">
+          <div class="slot" id="slotMac">
+            <div class="slot-label"><span>MAC address</span><span id="macState">waiting</span></div>
+            <div class="slot-value empty" id="macVal">Not found yet</div>
+            <div class="slot-meta" id="macMeta"></div>
+          </div>
+          <div class="slot sn" id="slotSn">
+            <div class="slot-label"><span>Serial number</span><span id="snState">waiting</span></div>
+            <div class="slot-value empty" id="snVal">Not found yet</div>
+            <div class="slot-meta" id="snMeta"></div>
+          </div>
+        </div>
+        <div class="panel-head"><h2>Codes found on the label</h2><span class="note">Tap an outline to jump to its code.</span></div>
+        <ul class="codes" id="codes"></ul>
+        <p class="empty-note" id="codesEmpty">Every barcode found in the image is listed here with what it was read as.</p>
+      </section>
+    </div>
+
+    <div class="col">
+      <section class="panel" aria-labelledby="logH">
+        <div class="panel-head">
+          <h2 id="logH">Scanned boxes</h2>
+          <div class="stats" id="stats"></div>
+        </div>
+        <div class="exports">
+          <button id="copyTsv" class="primary" type="button">Copy for Excel</button>
+          <button id="copyCsv" type="button">Copy CSV</button>
+          <button id="copyMacs" type="button">Copy MACs</button>
+          <button id="copySns" type="button">Copy serials</button>
+          <button id="dlCsv" type="button" hidden>Download CSV</button>
+          <button id="clearAll" class="danger" type="button">Clear all</button>
+        </div>
+        <div class="tablewrap">
+          <table>
+            <thead><tr><th>#</th><th>MAC</th><th>Serial</th><th>Time</th><th></th><th></th></tr></thead>
+            <tbody id="rows"></tbody>
+          </table>
+        </div>
+        <textarea id="copybox" hidden readonly aria-label="Copied text"></textarea>
+        <p class="empty-note">Click any MAC or serial to copy just that value.</p>
+      </section>
+    </div>
+  </div>
+
+  <details id="help">
+    <summary>How each source works</summary>
+    <div class="dbody">
+      <h3>Camera (phone or webcam)</h3>
+      <ul>
+        <li>Press Start camera once and allow camera access. Then just move from box to box: when the MAC and serial are read in two frames in a row, the box is saved (beep and green flash) and scanning carries on.</li>
+        <li>A box already in the log is skipped, so leaving it in view doesn't log it twice.</li>
+        <li>Get close enough that the barcode bars are sharp. Use Zoom (on phones that offer it) rather than moving very close, which can be out of focus.</li>
+        <li>Live camera needs HTTPS (the GitHub Pages copy) or <code>localhost</code>. Inside the Claude artifact viewer it is blocked.</li>
+      </ul>
+      <h3>Photo</h3>
+      <ul>
+        <li>On a phone, the button opens the camera app. Take one photo of the whole label. On a PC, pick an image file, drop one on the page, or paste a screenshot.</li>
+      </ul>
+      <h3>DS3678 imager</h3>
+      <ul>
+        <li>The scanner can only hand over pictures in Zebra's "SNAPI with Imaging" USB mode, through Zebra's CoreScanner driver. A browser can't talk to that directly, so a small helper program on the PC takes the picture and passes it to this page.</li>
+        <li>In that mode the scanner stops typing scans into other programs. Switch it back to USB keyboard mode to use it normally.</li>
+      </ul>
+      <h3>Scanner (keyboard)</h3>
+      <ul>
+        <li>The scanner in its normal USB keyboard mode. Turn on Picklist mode so it reads only the code under the aiming dot, then aim at the MAC and the serial one at a time.</li>
+      </ul>
+      <h3>First box of a new product</h3>
+      <ul>
+        <li>If more than one code could be the serial, the outlines turn yellow and dashed. Press <b>Learn as serial</b> on the right code. The page remembers that serial format, so later boxes are automatic.</li>
+      </ul>
+    </div>
+  </details>
+
+  <details id="rules">
+    <summary>Matching rules</summary>
+    <div class="dbody settings">
+      <div class="field">
+        <label for="macFormat">MAC format in the log</label>
+        <select id="macFormat">
+          <option value="colon">AA:BB:CC:DD:EE:FF</option>
+          <option value="dash">AA-BB-CC-DD-EE-FF</option>
+          <option value="plain">AABBCCDDEEFF</option>
+          <option value="dot">aabb.ccdd.eeff (Cisco)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="caseSel">MAC letter case</label>
+        <select id="caseSel"><option value="upper">Uppercase</option><option value="lower">Lowercase</option></select>
+      </div>
+      <div class="field">
+        <label for="snPat">Serial number format (learned or typed regex)</label>
+        <input id="snPat" class="mono" type="text" spellcheck="false" placeholder="Learned from your first box">
+        <span class="hint">Blank: anything that isn't a MAC counts as the serial, and you're asked when there's more than one.</span>
+      </div>
+      <div class="field">
+        <label for="ignPat">Ignore pattern (regex)</label>
+        <input id="ignPat" class="mono" type="text" spellcheck="false">
+        <span class="hint">Default skips plain product numbers (8, 13 or 14 digits).</span>
+      </div>
+      <div class="field">
+        <label for="num12">12-digit numbers with no letters</label>
+        <select id="num12">
+          <option value="ignore">Ignore (usually a UPC)</option>
+          <option value="mac">Treat as MAC</option>
+          <option value="sn">Treat as serial</option>
+        </select>
+        <span class="hint">Only matters for the keyboard scanner. From images, UPC and EAN barcodes are recognized by type.</span>
+      </div>
+      <div class="field">
+        <label for="prefixes">Prefixes to strip (comma separated)</label>
+        <input id="prefixes" class="mono" type="text" spellcheck="false">
+      </div>
+      <div class="field">
+        <span style="font-size:.8rem;font-weight:600">Feedback</span>
+        <label class="check"><input id="sound" type="checkbox"> Beep on save and on problems</label>
+        <label class="check"><input id="dupBlock" type="checkbox"> Don't log duplicates</label>
+        <label class="check"><input id="ignRetail" type="checkbox"> Ignore UPC / EAN barcodes in images</label>
+      </div>
+    </div>
+  </details>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script src="vendor/zxing-reader.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
