@@ -2,18 +2,19 @@
 
 Reads every barcode on a box label from one picture, picks out the MAC address and serial number, and logs them as a table you can paste into Excel.
 
-Picture sources:
+Sources, picked from the small **Source** menu under the live view:
 
 | Source | Where it works | Needs |
 |---|---|---|
-| **DS3678 imager** | The PC the scanner is plugged into | Zebra CoreScanner driver, the helper in `helper/`, scanner in SNAPI-with-Imaging mode |
-| **Camera** (live, hands-free) | Phone or PC webcam | Page opened over HTTPS (GitHub Pages), or from the helper at `http://localhost:8737` |
-| **Photo** | Anywhere, including the Claude artifact | Nothing |
-| **Scanner (keyboard)** | Anywhere | The scanner in normal USB keyboard mode, ideally with Picklist on |
+| **Camera** (default) | Phone or PC webcam | Page opened over HTTPS (GitHub Pages), or from the helper at `http://localhost:8737` |
+| **Zebra SNAPI imager** | The PC a Zebra imager (e.g. DS3678) is plugged into | Zebra CoreScanner driver, the helper in `helper/`, scanner in SNAPI-with-Imaging mode |
+| **Keyboard scanner** | Anywhere | The scanner in normal USB keyboard mode, ideally with Picklist on |
 
-Barcodes are decoded in the browser by [zxing-wasm](https://github.com/Sec-ant/zxing-wasm) (in `vendor/`, MIT licence). Nothing is sent anywhere.
+The log has a column each for MAC, serial and **model / SKU**. Barcodes are decoded in the browser by [zxing-wasm](https://github.com/Sec-ant/zxing-wasm) (in `vendor/`, MIT licence). Nothing is sent anywhere.
 
-## Set up the DS3678 imager (Windows)
+The look follows HPE's colour and layout conventions. This is an independent tool, not an HPE product, and uses no HPE logos or marks.
+
+## Set up the Zebra SNAPI imager (Windows)
 
 1. **Install the Zebra CoreScanner driver.** It comes with the *Zebra Scanner SDK for Windows* (zebra.com → Support → Scanner Software). After installing, this file should exist:
    `C:\Program Files\Zebra Technologies\Barcode Scanners\Common\Interop.CoreScanner.dll`
@@ -21,7 +22,7 @@ Barcodes are decoded in the browser by [zxing-wasm](https://github.com/Sec-ant/z
    In this mode the scanner stops typing into other programs. To go back, scan **USB HID Keyboard** from the same section.
 3. **Copy this whole folder to the PC**, anywhere you like.
 4. **Double-click `helper\Start-ScanStation.cmd`.** A window shows what the helper is doing, and your browser opens `http://localhost:8737/#imager`.
-5. **Aim at the whole label and pull the trigger.** The picture appears with every barcode outlined. The first box of a new product asks you which code is the serial (**Learn as serial**); after that, boxes save on their own.
+5. **Hold the trigger** to stream what the scanner sees into the page, or press **Start live view** to keep it streaming without holding the trigger. Every barcode is outlined, and boxes are read and saved exactly as with the camera.
 
 Close the helper window to stop it.
 
@@ -40,7 +41,8 @@ powershell -ExecutionPolicy Bypass -File helper\ScanStationHelper.ps1 -Port 8737
 - **"Can't find Interop.CoreScanner.dll"**: the CoreScanner driver isn't installed (step 1).
 - **"… is in HIDKB mode"** (or another mode): the scanner isn't in SNAPI with Imaging (step 2).
 - **"No Zebra scanner found"**: check the USB cable or cradle. Unplug and replug, then wait a few seconds.
-- **Pictures arrive but codes aren't found**: move closer so the label fills most of the picture, and hold still. The imager's pictures are about 1 megapixel, black and white.
+- **The view streams but codes aren't found**: the imager's video is lower resolution than a phone camera. Hold the label closer so it fills most of the view.
+- **No picture at all**: check the window says `Listening for VideoEvent`. If it says the CoreScanner version has no VideoEvent, copy the window text and send it over.
 - **"The scanner sends TIFF pictures"**: set the image file format to JPEG in 123Scan.
 - The helper window logs every step. Copy its text if you need help.
 
@@ -51,7 +53,8 @@ This repository is set up for GitHub Pages, which serves the page over HTTPS (li
 Then move from box to box:
 - When the MAC and serial are read in two frames in a row, the box is saved with a beep and a green bar, and scanning continues.
 - A box already in the log is skipped, so leaving it in view doesn't log it twice.
-- The first box of a new label layout pauses once: tap the serial's outline. The page remembers the serial's length, barcode type and **where it sits relative to the MAC barcode**, so country of origin, part numbers and quantities are ignored on later boxes even when they're read first. It works at any distance or angle, and upside down.
+- The first box of a new label layout pauses once: tap the serial's outline, then the model / SKU barcode (or **Skip**). The page remembers the serial's length, barcode type and **where it and the model sit relative to the MAC barcode**, so country of origin, quantities and the like are ignored on later boxes even when they're read first. It works at any distance or angle, and upside down.
+- Layouts without a model barcode can be given a model name under Matching rules; it fills the Model column for those boxes.
 - Until a layout is trained the page never guesses a serial. Codes shorter than 5 characters are never taken as serials.
 - Trained layouts are listed under **Matching rules**. Forget one there if it was taught wrong.
 - Use **Zoom** (on phones that offer it) instead of holding the phone very close, and **Light** in dim spots.

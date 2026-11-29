@@ -1,5 +1,5 @@
 /* MAC & Serial Scan Station
-   Every source (camera, photo, DS3678 imager helper, keyboard-wedge scanner) produces a list of codes.
+   Every source (phone or web camera, Zebra SNAPI imager through the helper, keyboard-wedge scanner) produces a list of codes.
    One function, processRead(), sorts that list into MAC / serial / ignored and saves the box. */
 (function () {
   "use strict";
@@ -21,7 +21,7 @@
   ];
   var S = {
     settings: Object.assign({}, defaults), rows: examples.slice(),
-    cur: { mac: null, sn: null }, codes: [], prompt: "", sel: null, image: null, justSaved: false
+    cur: { mac: null, sn: null, model: "" }, codes: [], prompt: "", sel: null, image: null, justSaved: false
   };
   try {
     var saved = JSON.parse(localStorage.getItem(STORE) || "null");
@@ -161,8 +161,21 @@
     var mac = distinctMacs[0] || null;
     var sns = out.filter(function (c) { return c.kind === "sn"; });
     var r = resolveSerial(mac, sns, !!opts.aimed && out.length === 1);
+    var model = resolveModel(r.layout, mac, out, r.sn);
     return { codes: out, macs: distinctMacs, sns: sns, mac: mac, sn: r.sn || null, layout: r.layout || null,
-             ambiguous: !!r.ask, waiting: !!r.waiting };
+             model: model, modelExpected: !!(r.layout && r.layout.sku), ambiguous: !!r.ask, waiting: !!r.waiting };
+  }
+  /* The model / SKU barcode is found the same way as the serial: by where the trained layout puts it. */
+  function resolveModel(L, mac, codes, sn) {
+    if (!L || !L.sku || !L.sku.pos || !mac) return null;
+    var best = null;
+    codes.forEach(function (c) {
+      if (c === sn || c.kind === "mac" || !c.poly || c.v.length < 3) return;
+      if (L.sku.fmt && c.format && L.sku.fmt !== c.format) return;
+      var f = posFits({ pos: L.sku.pos }, mac, c); if (!f.ok) return;
+      if (!best || f.d < best.d) best = { c: c, d: f.d };
+    });
+    return best ? best.c : null;
   }
 
   /* ---------------- processing a read ---------------- */
@@ -170,9 +183,10 @@
   function processRead(items, opts) {
     opts = opts || {};
     var keepBox = opts.keepBox;
+    S.quiet = !!opts.quiet;   /* live view shows its own green "Saved" bar */
     var a = analyze(items, { aimed: keepBox });          /* keyboard picklist: one code per pull, keep the other slot */
-    if (!keepBox) S.cur = { mac: null, sn: null };
-    S.prompt = ""; S.justSaved = false; S.sel = null;
+    if (!keepBox) S.cur = { mac: null, sn: null, model: "" };
+    S.prompt = ""; S.teach = null; S.justSaved = false; S.sel = null;
     a.codes.forEach(function (c) { c.id = ++codeSeq; c.used = false; });
     a.macs.slice(1).forEach(function (m) { m.kind = "extra"; m.note = "second MAC on the label; using the first one"; });
     a.codes.forEach(function (c) { if (c.kind === "mac" && a.macs.indexOf(c) < 0 && c !== a.mac) { c.kind = "extra"; c.note = "same MAC repeated"; } });
@@ -180,8 +194,10 @@
     else if (!a.ambiguous) a.sns.forEach(function (s) { s.kind = "ign"; s.note = "doesn't match a trained layout"; });
     if (a.ambiguous) {
       a.sns.forEach(function (s) { s.kind = "cand"; s.note = "could be the serial"; });
-      S.prompt = "New label layout. Tap the serial number's outline on the picture, or press \u201cThis is the serial\u201d below. The page remembers where it sits, so you only do this once per layout.";
+      S.prompt = "New label layout. Tap the serial number's outline on the picture (or press \u201cThis is the serial\u201d below). You only do this once per layout.";
     }
+    if (a.model) { a.model.kind = "model"; a.model.note = "model / SKU"; }
+    if (!keepBox) S.cur.model = a.model ? a.model.v : (a.layout && a.layout.name) || "";
     S.codes = keepBox ? a.codes.concat(S.codes.filter(function (c) { return c.used; })).slice(0, 12) : a.codes;
     if (a.mac) assign("mac", a.mac.val, a.mac);
     if (a.sn) assign("sn", a.sn.val, a.sn);
@@ -210,18 +226,18 @@
       beep("dup"); toast("Already logged: " + (dupMac ? fmtMac(c.mac) : c.sn) + ". Not added.");
     } else {
       S.rows = real;
-      S.rows.unshift({ id: "r" + Date.now() + Math.random().toString(36).slice(2, 6), mac: c.mac, sn: c.sn, t: Date.now(), dupMac: dupMac, dupSn: dupSn, fresh: true });
+      S.rows.unshift({ id: "r" + Date.now() + Math.random().toString(36).slice(2, 6), mac: c.mac, sn: c.sn, model: c.model || "", t: Date.now(), dupMac: dupMac, dupSn: dupSn, fresh: true });
       if (dupMac || dupSn) { beep("dup"); toast("Saved, but this " + (dupMac ? "MAC" : "serial") + " was already logged"); }
-      else { beep("ok"); toast("Saved " + fmtMac(c.mac || "") + (c.mac && c.sn ? "  /  " : "") + (c.sn || "")); }
+      else { beep("ok"); if (!S.quiet) toast("Saved " + fmtMac(c.mac || "") + (c.mac && c.sn ? "  /  " : "") + (c.sn || "")); }
     }
     S.codes.forEach(function (x) { if (x.used) x.used = "saved"; if (x.kind === "cand") { x.kind = "extra"; x.note = ""; } });
     S.justSaved = true; S.prompt = "";
-    S.lastSaved = { mac: c.mac, sn: c.sn };
-    S.cur = { mac: null, sn: null };
+    S.lastSaved = { mac: c.mac, sn: c.sn, model: c.model || "" };
+    S.cur = { mac: null, sn: null, model: "" };
     persist();
   }
   function resetBox() {
-    S.cur = { mac: null, sn: null }; S.prompt = "";
+    S.cur = { mac: null, sn: null, model: "" }; S.prompt = ""; S.teach = null;
     S.codes.forEach(function (c) { if (c.used === "mac" || c.used === "sn") c.used = false; if (c.kind === "cand") { c.kind = "extra"; c.note = ""; } });
   }
 
@@ -242,24 +258,41 @@
     if (/^[A-Z0-9]+$/.test(s)) return "^[A-Z0-9]{" + s.length + "}$";
     return learnPattern(v);
   }
+  function roundPos(p) { return p ? { u: +p.u.toFixed(3), v: +p.v.toFixed(3), w: +p.w.toFixed(3) } : null; }
+  /* Step 1: the person tapped the serial. If the label has a position frame (a MAC), ask for the model next. */
   function teachLayout(f) {
     var mac = S.codes.find(function (c) { return c.kind === "mac" && c.used; }) || S.codes.find(function (c) { return c.kind === "mac"; });
     var pos = mac && mac.poly && f.poly ? relPos(mac.poly, f.poly) : null;
+    S.codes.forEach(function (x) { if (x !== f && (x.kind === "cand" || x.kind === "sn")) { x.kind = "ign"; x.note = ""; } });
+    f.kind = "sn"; f.note = "taught as the serial";
+    S.teach = { sn: f, mac: mac, pos: pos };
+    if (pos) {
+      S.prompt = "Now tap the model or SKU barcode, so the log shows which model each box is. No model barcode? Press Skip.";
+      render(); afterManualFix(); return;
+    }
+    finishTeach(null);
+  }
+  /* Step 2: the model barcode (or none). Save the layout and the box. */
+  function finishTeach(skuCode) {
+    var t = S.teach; if (!t) return;
+    S.teach = null; S.prompt = "";
+    var f = t.sn, mac = t.mac, pos = t.pos;
     var re = pos ? loosePattern(f.v) : learnPattern(f.v);
     var macHex = mac ? macFromAny(mac.v) : null, oui = macHex ? macHex.slice(0, 6) : "";
+    var sku = skuCode && mac && mac.poly && skuCode.poly ? { fmt: skuCode.format || "", pos: roundPos(relPos(mac.poly, skuCode.poly)) } : null;
     var same = layouts().find(function (L) {
       return L.re === re && (L.fmt || "") === (f.format || "") && !L.pos === !pos && (!pos || Math.hypot(L.pos.u - pos.u, L.pos.v - pos.v) <= POS_TOL);
     });
-    if (same) { if (oui && (same.ouis || (same.ouis = [])).indexOf(oui) < 0) same.ouis.push(oui); }
-    else layouts().push({ id: Date.now().toString(36), re: re, fmt: f.format || "", pos: pos ? { u: +pos.u.toFixed(3), v: +pos.v.toFixed(3), w: +pos.w.toFixed(3) } : null,
-                         ouis: oui ? [oui] : [], example: f.v, created: Date.now() });
+    if (same) {
+      if (oui && (same.ouis || (same.ouis = [])).indexOf(oui) < 0) same.ouis.push(oui);
+      if (sku) { same.sku = sku; same.skuExample = skuCode.v; }
+    } else layouts().push({ id: Date.now().toString(36), re: re, fmt: f.format || "", pos: roundPos(pos), ouis: oui ? [oui] : [],
+                            example: f.v, sku: sku, skuExample: skuCode ? skuCode.v : "", name: "", created: Date.now() });
     persist(); renderLayouts();
-    S.codes.forEach(function (x) { if (x !== f && (x.kind === "cand" || x.kind === "sn")) { x.kind = "ign"; x.note = "not the serial"; } });
-    S.prompt = "";
-    f.kind = "sn"; f.note = "taught as the serial";
+    if (skuCode) { skuCode.kind = "model"; skuCode.note = "taught as the model / SKU"; S.cur.model = skuCode.v; }
     assign("sn", f.v, f);
-    toast(same ? "Added this MAC range to an existing layout." : "Layout saved. Boxes like this are now read automatically.");
-    afterManualFix();
+    toast(same ? "Layout updated. Boxes like this are read automatically." : "Layout saved. Boxes like this are now read automatically.");
+    render(); afterManualFix();
   }
   function describeLayout(L) {
     var shape = /\\d\{(\d+)\}\$$/.test(L.re) && L.re.indexOf("A-Z") < 0 ? "digits" : "letters and digits";
@@ -270,7 +303,8 @@
       var vv = Math.abs(L.pos.v) < 0.1 ? "" : L.pos.v > 0 ? "below" : "above";
       where = (vv && h ? vv + " and to the " + h + " of" : vv ? vv : h ? "to the " + h + " of" : "next to") + " the MAC";
     } else where = "no position (taught from the keyboard scanner)";
-    return { title: "Serial like " + L.example, detail: n + " " + shape + (L.fmt ? ", " + L.fmt : "") + ", " + where +
+    var model = L.sku ? " \u00b7 model from the barcode " + (L.skuExample ? "like " + L.skuExample : "") : " \u00b7 no model barcode";
+    return { title: "Serial like " + L.example, detail: n + " " + shape + (L.fmt ? ", " + L.fmt : "") + ", " + where + model +
              ((L.ouis || []).length ? " \u00b7 MAC starts " + L.ouis.map(function (o) { return o.match(/.{2}/g).join(":"); }).join(", ") : "") };
   }
   function renderLayouts() {
@@ -278,7 +312,8 @@
     $("layoutsEmpty").hidden = list.length > 0;
     el.innerHTML = list.map(function (L) {
       var d = describeLayout(L);
-      return '<li><div style="min-width:0"><div class="raw">' + esc(d.title) + '</div><div class="sub">' + esc(d.detail) + '</div></div>' +
+      return '<li><div style="min-width:0"><div class="raw">' + esc(d.title) + '</div><div class="sub">' + esc(d.detail) + '</div>' +
+        '<input class="lname" type="text" data-name="' + esc(L.id) + '" value="' + esc(L.name || "") + '" placeholder="Model name, used when there is no model barcode" aria-label="Model name for this layout"></div>' +
         '<button class="small danger" type="button" data-forget="' + esc(L.id) + '">Forget</button></li>';
     }).join("");
   }
@@ -358,7 +393,7 @@
     svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
     showOverlay(true);
     var fs = Math.max(14, Math.round(Math.min(w, h) / 32));
-    var short = { mac: "MAC", sn: "S/N", cand: "S/N?", ign: "", extra: "", unk: "" };
+    var short = { mac: "MAC", sn: "S/N", cand: "S/N?", model: "MODEL", ign: "", extra: "", unk: "" };
     svg.innerHTML = codes.filter(function (c) { return c.poly; }).map(function (c) {
       var pts = c.poly.map(function (p) { return Math.round(p.x) + "," + Math.round(p.y); }).join(" ");
       var lx = Math.min.apply(null, c.poly.map(function (p) { return p.x; })), ly = Math.min.apply(null, c.poly.map(function (p) { return p.y; }));
@@ -372,7 +407,7 @@
   function showPlaceholder(html) { var p = $("placeholder"); p.hidden = !html; p.innerHTML = html || ""; }
   function badge(text) { var b = $("badge"); b.hidden = !text; b.textContent = text || ""; }
 
-  /* Decode a still picture (photo, pasted image, DS3678 frame). */
+  /* Decode a single still picture (a Zebra snapshot, if the scanner sends one). */
   async function processImageSource(bitmap, label) {
     stopCamera();
     var w = bitmap.width, h = bitmap.height, max = 2400, scale = Math.min(1, max / Math.max(w, h));
@@ -397,12 +432,108 @@
     drawOverlay(still.width, still.height, S.codes);
   }
 
-  /* ---------------- live camera ----------------
-     Hands-free: every frame is decoded. When the same MAC + serial are read in two frames in a row, the box is saved
-     and scanning carries on. A MAC that is already in the log is skipped, so the box still in view isn't logged twice.
-     Only a label whose serial is unclear (first box of a new product) freezes the picture and asks. */
-  var cam = { stream: null, running: false, frozen: false, busy: false, lastKey: "", streak: 0, wake: null, track: null, torch: false, fps: 0, frames: [] };
+  /* ---------------- live view ----------------
+     Shared by the phone/web camera and the Zebra imager's video. Every frame is decoded. When the same MAC + serial
+     (and model, if the layout has one) are read in consecutive frames, the box is saved and scanning carries on.
+     A MAC already in the log is skipped, so the box still in view isn't logged twice. Only a label layout that
+     hasn't been taught freezes the picture and asks. */
+  var live = { frozen: false, busy: false, streak: 0, lastKey: "", frames: [] };
+  var cam = { stream: null, running: false, wake: null, track: null, torch: false };
   function isLogged(mac) { return S.rows.some(function (r) { return !r.example && r.mac === mac; }); }
+  function realCount() { return S.rows.filter(function (r) { return !r.example; }).length; }
+  function savedText() { var l = S.lastSaved; return "Saved #" + realCount() + "  " + fmtMac(l.mac) + "  " + l.sn + (l.model ? "  " + l.model : ""); }
+  function flashSaved(text) {
+    var st = $("stage"); st.classList.remove("saved"); void st.offsetWidth; st.classList.add("saved");
+    var bar = $("savedBar"); bar.textContent = text; bar.hidden = false;
+  }
+  function freezeLive(w, h) {
+    still.width = w; still.height = h; sctx.drawImage(work, 0, 0);
+    still.hidden = false; $("video").hidden = true; live.frozen = true;
+  }
+  async function liveFrame(draw, w, h) {
+    live.busy = true;
+    try {
+      var t0 = performance.now();
+      if (work.width !== w) work.width = w;
+      if (work.height !== h) work.height = h;
+      draw(wctx);
+      var items = await decodeCanvas(work, wctx, LIVE_OPTS);
+      var pre = analyze(items);
+      if (items.length && (!pre.mac || (!pre.sn && !pre.ambiguous) || (pre.modelExpected && !pre.model))) {
+        /* Something is missing: look again at just the label area, magnified, to catch small or thin barcodes. */
+        var more = await decodeRegion(work, items, 2);
+        var have = {}; items.forEach(function (it) { have[it.text] = 1; });
+        more.forEach(function (it) { if (!have[it.text]) { items.push(it); have[it.text] = 1; } });
+      }
+      live.frames.push(performance.now() - t0); if (live.frames.length > 10) live.frames.shift();
+      if (live.frozen) return;
+      var a = analyze(items);
+      a.codes.forEach(function (c, i) { c.id = "live" + i; if (c === a.model) c.kind = "model"; });
+      drawOverlay(w, h, a.codes);
+      var logged = a.mac && isLogged(a.mac.val);
+      var noModel = a.sn && a.modelExpected && !a.model;
+      /* Untrained labels are asked about only once the same codes are seen in 3 frames; a missing model
+         barcode gets a few extra frames before the box is saved without it. */
+      var key = a.mac && (a.sn || a.ambiguous) && !logged
+        ? a.mac.val + "|" + (a.sn ? a.sn.val + "|" + (a.model ? a.model.v : "") : "?" + a.sns.map(function (c) { return c.v; }).sort().join(",")) : "";
+      var ms = Math.round(live.frames.reduce(function (x, y) { return x + y; }, 0) / live.frames.length);
+      var speed = "  \u00b7 " + ms + " ms/frame";
+      if (!items.length) badge("Looking for a label…" + speed);
+      else if (logged) badge("Already logged " + fmtMac(a.mac.val) + ". Next box." + speed);
+      else if (!a.mac) badge(items.length + " codes, no MAC yet. Get closer or zoom in." + speed);
+      else if (!a.sn && !a.ambiguous) badge("MAC found, looking for the serial" + (a.waiting ? " where this layout puts it" : "") + "…" + speed);
+      else if (a.ambiguous) badge("New label layout. Hold steady…" + speed);
+      else if (noModel) badge("Looking for the model barcode…" + speed);
+      else badge("Hold steady…" + speed);
+      if (key) {
+        live.streak = key === live.lastKey ? live.streak + 1 : 1; live.lastKey = key;
+        var need = a.ambiguous ? 3 : noModel ? 6 : 2;
+        if (live.streak >= need) {
+          live.streak = 0;
+          var pause = a.ambiguous || $("livePause").checked;
+          if (pause) freezeLive(w, h);
+          var saved = processRead(items, { quiet: true });
+          drawOverlay(w, h, S.codes);
+          if (saved) flashSaved(savedText());
+          if (pause) { badge(saved ? "Saved. Press Next box." : "Tap the serial number's outline. Scanning continues after."); $("liveResume").hidden = false; }
+        }
+      } else { live.streak = 0; live.lastKey = ""; }
+    } catch (e) { badge(e.message); }
+    finally { live.busy = false; }
+  }
+  var zoomCanvas = document.createElement("canvas"), zctx = zoomCanvas.getContext("2d", { willReadFrequently: true });
+  async function decodeRegion(src, items, scale) {
+    var xs = [], ys = [];
+    items.forEach(function (it) { (it.poly || []).forEach(function (p) { xs.push(p.x); ys.push(p.y); }); });
+    if (!xs.length) return [];
+    var x0 = Math.min.apply(null, xs), x1 = Math.max.apply(null, xs), y0 = Math.min.apply(null, ys), y1 = Math.max.apply(null, ys);
+    var padX = (x1 - x0) * 0.35 + 40, padY = (y1 - y0) * 0.6 + 40;
+    x0 = Math.max(0, x0 - padX); y0 = Math.max(0, y0 - padY); x1 = Math.min(src.width, x1 + padX); y1 = Math.min(src.height, y1 + padY);
+    var w = x1 - x0, h = y1 - y0;
+    scale = Math.min(scale, Math.sqrt(4e6 / Math.max(1, w * h)));   /* keep it under ~4 megapixels */
+    if (scale <= 1.05) return [];
+    zoomCanvas.width = Math.round(w * scale); zoomCanvas.height = Math.round(h * scale);
+    zctx.imageSmoothingQuality = "high";
+    zctx.drawImage(src, x0, y0, w, h, 0, 0, zoomCanvas.width, zoomCanvas.height);
+    var res = await decodeCanvas(zoomCanvas, zctx, LIVE_OPTS);
+    return res.map(function (r) { return Object.assign(r, { poly: r.poly.map(function (p) { return { x: p.x / scale + x0, y: p.y / scale + y0 }; }) }); });
+  }
+  function resumeLive() {
+    live.frozen = false; live.streak = 0; live.lastKey = "";
+    $("liveResume").hidden = true;
+    if (cam.running) { still.hidden = true; $("video").hidden = false; }
+    badge("Looking for a label…");
+  }
+  function afterManualFix() {
+    if (S.image || live.frozen) drawOverlay(still.width, still.height, S.codes);
+    if (live.frozen && S.justSaved) {
+      flashSaved(savedText());
+      $("stage").scrollIntoView({ block: "start", behavior: "smooth" });
+      if (!$("livePause").checked) setTimeout(resumeLive, 600); else badge("Saved. Press Next box.");
+    }
+  }
+
+  /* ---- phone / web camera ---- */
   async function startCamera(deviceId) {
     if (!canLiveCamera) { showCameraUnavailable(); return; }
     stopCamera();
@@ -427,10 +558,15 @@
     } else zw.hidden = true;
     try { if (navigator.wakeLock) cam.wake = await navigator.wakeLock.request("screen"); } catch (e) {}
     listCameras();
-    cam.running = true; cam.frozen = false; cam.streak = 0; cam.lastKey = "";
-    $("camStart").hidden = true; $("camStop").hidden = false; $("camResume").hidden = true;
-    badge("Looking for a label…");
-    loop();
+    cam.running = true; resumeLive();
+    $("camStart").hidden = true; $("camStop").hidden = false;
+    camLoop();
+  }
+  async function camLoop() {
+    if (!cam.running) return;
+    var v = $("video");
+    if (!live.frozen && !live.busy && v.videoWidth) await liveFrame(function (ctx) { ctx.drawImage(v, 0, 0, v.videoWidth, v.videoHeight); }, v.videoWidth, v.videoHeight);
+    setTimeout(camLoop, 30);
   }
   function stopCamera() {
     cam.running = false;
@@ -438,7 +574,7 @@
     cam.stream = null; cam.track = null;
     try { if (cam.wake) cam.wake.release(); } catch (e) {} cam.wake = null;
     $("video").hidden = true;
-    $("camStart").hidden = false; $("camStop").hidden = true; $("camResume").hidden = true; $("camTorch").hidden = true; $("camZoomWrap").hidden = true;
+    $("camStart").hidden = false; $("camStop").hidden = true; $("liveResume").hidden = true; $("camTorch").hidden = true; $("camZoomWrap").hidden = true;
   }
   async function listCameras() {
     try {
@@ -457,117 +593,59 @@
     showPlaceholder("<b>Camera not available</b><span>" + esc(why) + "</span>");
     badge("");
   }
-  function flashSaved(text) {
-    var st = $("stage"); st.classList.remove("saved"); void st.offsetWidth; st.classList.add("saved");
-    var bar = $("savedBar"); bar.textContent = text; bar.hidden = false;
-  }
-  async function loop() {
-    if (!cam.running) return;
-    var v = $("video");
-    if (!cam.frozen && !cam.busy && v.videoWidth) {
-      cam.busy = true;
-      try {
-        var w = v.videoWidth, h = v.videoHeight, t0 = performance.now();
-        work.width = w; work.height = h; wctx.drawImage(v, 0, 0, w, h);
-        var items = await decodeCanvas(work, wctx, LIVE_OPTS);
-        var pre = analyze(items);
-        if (items.length && (!pre.mac || (!pre.sn && !pre.ambiguous))) {
-          /* Something is missing: look again at just the label area, magnified, to catch small or thin barcodes. */
-          var more = await decodeRegion(work, items, 2);
-          var have = {}; items.forEach(function (it) { have[it.text] = 1; });
-          more.forEach(function (it) { if (!have[it.text]) { items.push(it); have[it.text] = 1; } });
-        }
-        cam.frames.push(performance.now() - t0); if (cam.frames.length > 10) cam.frames.shift();
-        if (cam.frozen || !cam.running) { cam.busy = false; return setTimeout(loop, 30); }
-        var a = analyze(items);
-        a.codes.forEach(function (c, i) { c.id = "live" + i; });
-        drawOverlay(w, h, a.codes);
-        var logged = a.mac && isLogged(a.mac.val);
-        /* An untrained label is only asked about once the same set of codes has been seen in 3 frames,
-           so a frame where the serial simply didn't decode doesn't trigger a question. */
-        var key = a.mac && (a.sn || a.ambiguous) && !logged ? a.mac.val + "|" + (a.sn ? a.sn.val : "?" + a.sns.map(function (c) { return c.v; }).sort().join(",")) : "";
-        var ms = Math.round(cam.frames.reduce(function (x, y) { return x + y; }, 0) / cam.frames.length);
-        var speed = "  \u00b7 " + ms + " ms/frame";
-        if (!items.length) badge("Looking for a label…" + speed);
-        else if (logged) badge("Already logged " + fmtMac(a.mac.val) + ". Next box." + speed);
-        else if (!a.mac) badge(items.length + " codes, no MAC yet. Get closer or zoom in." + speed);
-        else if (!a.sn && !a.ambiguous) badge("MAC found, looking for the serial" + (a.waiting ? " where this layout puts it" : "") + "…" + speed);
-        else if (a.ambiguous) badge("New label layout. Hold steady…" + speed);
-        else badge("Hold steady…" + speed);
-        if (key) {
-          cam.streak = key === cam.lastKey ? cam.streak + 1 : 1; cam.lastKey = key;
-          if (cam.streak >= (a.ambiguous ? 3 : 2)) {
-            cam.streak = 0;
-            var pause = a.ambiguous || $("camPause").checked;
-            if (pause) {
-              /* Freeze on this frame so the person can see exactly what was read. */
-              still.width = w; still.height = h; sctx.drawImage(work, 0, 0);
-              still.hidden = false; v.hidden = true; cam.frozen = true;
-            }
-            var saved = processRead(items, { quiet: true });
-            drawOverlay(w, h, S.codes);
-            if (saved) flashSaved("Saved #" + S.rows.filter(function (r) { return !r.example; }).length + "  " + fmtMac(S.lastSaved.mac) + "  " + S.lastSaved.sn);
-            if (pause) { badge(saved ? "Saved. Press Next box." : "Tap the serial number's outline. Scanning continues after."); $("camResume").hidden = false; }
-          }
-        } else { cam.streak = 0; cam.lastKey = ""; }
-      } catch (e) { badge(e.message); }
-      cam.busy = false;
-    }
-    setTimeout(loop, 30);
-  }
-  var zoomCanvas = document.createElement("canvas"), zctx = zoomCanvas.getContext("2d", { willReadFrequently: true });
-  async function decodeRegion(src, items, scale) {
-    var xs = [], ys = [];
-    items.forEach(function (it) { (it.poly || []).forEach(function (p) { xs.push(p.x); ys.push(p.y); }); });
-    if (!xs.length) return [];
-    var x0 = Math.min.apply(null, xs), x1 = Math.max.apply(null, xs), y0 = Math.min.apply(null, ys), y1 = Math.max.apply(null, ys);
-    var padX = (x1 - x0) * 0.35 + 40, padY = (y1 - y0) * 0.6 + 40;
-    x0 = Math.max(0, x0 - padX); y0 = Math.max(0, y0 - padY); x1 = Math.min(src.width, x1 + padX); y1 = Math.min(src.height, y1 + padY);
-    var w = x1 - x0, h = y1 - y0;
-    scale = Math.min(scale, Math.sqrt(4e6 / Math.max(1, w * h)));   /* keep it under ~4 megapixels */
-    if (scale <= 1.05) return [];
-    zoomCanvas.width = Math.round(w * scale); zoomCanvas.height = Math.round(h * scale);
-    zctx.imageSmoothingQuality = "high";
-    zctx.drawImage(src, x0, y0, w, h, 0, 0, zoomCanvas.width, zoomCanvas.height);
-    var res = await decodeCanvas(zoomCanvas, zctx, LIVE_OPTS);
-    return res.map(function (r) { return Object.assign(r, { poly: r.poly.map(function (p) { return { x: p.x / scale + x0, y: p.y / scale + y0 }; }) }); });
-  }
-  function resumeCamera() {
-    if (!cam.running) return;
-    cam.frozen = false; cam.streak = 0; cam.lastKey = "";
-    still.hidden = true; $("video").hidden = false; $("camResume").hidden = true; badge("Looking for a label…");
-  }
-  function afterManualFix() {
-    if (S.image || cam.frozen) drawOverlay(still.width, still.height, S.codes);
-    if (cam.frozen && S.justSaved) {
-      flashSaved("Saved #" + S.rows.filter(function (r) { return !r.example; }).length + "  " + fmtMac(S.lastSaved.mac) + "  " + S.lastSaved.sn);
-      $("stage").scrollIntoView({ block: "start", behavior: "smooth" });
-      if (!$("camPause").checked) setTimeout(resumeCamera, 600); else badge("Saved. Press Next box.");
-    }
-  }
 
-  /* ---------------- DS3678 imager helper (Server-Sent Events) ---------------- */
-  var bridge = { es: null, base: "" };
+  /* ---- Zebra SNAPI imager, through the helper (Server-Sent Events) ----
+     The helper keeps the scanner in video mode. Frames arrive while the trigger is held, or continuously after
+     Start live view (the helper holds the trigger for us). Each frame goes through the same live engine. */
+  var bridge = { es: null, base: "", liveOn: false, keepAlive: null, decoding: false };
   function bridgeBase() { return ($("bridgeUrl").value.trim() || (S.helperHere ? location.origin : "http://localhost:8737")).replace(/\/+$/, ""); }
+  function bridgePost(path) { return fetch(bridge.base + path, { method: "POST" }).then(function (r) { return r.json(); }); }
+  function setBridgeLive(on) {
+    bridge.liveOn = on; clearInterval(bridge.keepAlive);
+    $("bridgeLive").textContent = on ? "Stop live view" : "Start live view";
+    $("bridgeLive").classList.toggle("primary", !on);
+    if (!bridge.es) return;
+    bridgePost("/live?on=" + (on ? 1 : 0)).then(function (j) { if (!j.ok) toast(j.message || "The scanner didn't respond."); }, function () { toast("Can't reach the helper."); });
+    if (on) bridge.keepAlive = setInterval(function () { bridgePost("/live?on=1").catch(function () {}); }, 4000);
+  }
+  function disconnectBridge() {
+    if (bridge.liveOn) setBridgeLive(false);
+    if (bridge.es) bridge.es.close(); bridge.es = null;
+    $("bridgeConnect").textContent = "Connect"; $("bridgeConnect").classList.add("primary"); $("bridgeStatus").textContent = "Not connected"; $("bridgeLive").hidden = true;
+  }
   function connectBridge() {
-    if (bridge.es) { bridge.es.close(); bridge.es = null; $("bridgeConnect").textContent = "Connect"; $("bridgeStatus").textContent = "Not connected"; $("bridgeShoot").hidden = true; return; }
+    if (bridge.es) { disconnectBridge(); return; }
     var base = bridgeBase(); bridge.base = base;
     S.settings.bridgeUrl = $("bridgeUrl").value.trim(); persist();
-    if (!topLevel) { bridge.es = null; $("bridgeStatus").textContent = "The artifact viewer can't reach programs on this PC. Open the self-hosted copy of this page."; return; }
+    if (!topLevel) { $("bridgeStatus").textContent = "The artifact viewer can't reach programs on this PC. Open the GitHub Pages copy."; return; }
     try { bridge.es = new EventSource(base + "/events"); } catch (e) { $("bridgeStatus").textContent = "Bad address"; return; }
-    $("bridgeStatus").textContent = "Connecting…"; $("bridgeConnect").textContent = "Disconnect";
-    bridge.es.onopen = function () { $("bridgeShoot").hidden = false; };
+    $("bridgeStatus").textContent = "Connecting…"; $("bridgeConnect").textContent = "Disconnect"; $("bridgeConnect").classList.remove("primary");
+    bridge.es.onopen = function () { $("bridgeLive").hidden = false; resumeLive(); };
     bridge.es.onerror = function () { $("bridgeStatus").textContent = "Can't reach the helper at " + base + ". Is it running?"; };
     bridge.es.onmessage = function (ev) {
       var msg; try { msg = JSON.parse(ev.data); } catch (e) { return; }
       if (msg.type === "status") $("bridgeStatus").textContent = String(msg.text || "");
       if (msg.type === "barcode" && msg.text) kbQueue(String(msg.text));
-      if (msg.type === "image" && msg.data) {
+      if ((msg.type === "frame" || msg.type === "image") && msg.data) {
+        if (msg.type === "frame" && (live.frozen || live.busy || bridge.decoding)) return;   /* drop frames while busy: stay current */
+        bridge.decoding = true;
         var bin = atob(msg.data), u8 = new Uint8Array(bin.length);
         for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
-        createImageBitmap(new Blob([u8], { type: msg.mime || "image/jpeg" })).then(function (bmp) { processImageSource(bmp, "DS3678 picture"); }, function () { toast("The helper sent an image this browser can't open."); });
+        createImageBitmap(new Blob([u8], { type: msg.mime || "image/jpeg" })).then(function (bmp) {
+          bridge.decoding = false;
+          if (S.settings.source !== "imager") { if (bmp.close) bmp.close(); return; }
+          onImagerFrame(bmp);
+        }, function () { bridge.decoding = false; });
       }
     };
+  }
+  function onImagerFrame(bmp) {
+    if (live.frozen) { if (bmp.close) bmp.close(); return; }
+    if (still.width !== bmp.width) still.width = bmp.width;
+    if (still.height !== bmp.height) still.height = bmp.height;
+    sctx.drawImage(bmp, 0, 0); still.hidden = false; showPlaceholder("");
+    if (live.busy) { if (bmp.close) bmp.close(); return; }
+    liveFrame(function (ctx) { ctx.drawImage(bmp, 0, 0); }, bmp.width, bmp.height).then(function () { if (bmp.close) bmp.close(); });
   }
 
   /* ---------------- keyboard-wedge scanner ---------------- */
@@ -607,43 +685,27 @@
   }
   setInterval(updateKb, 600);
 
-  /* ---------------- source tabs ---------------- */
-  var SOURCES = ["camera", "photo", "imager", "keyboard"];
+  /* ---------------- sources ---------------- */
+  var SOURCES = ["camera", "imager", "keyboard"];
   function setSource(src) {
     S.settings.source = src; persist();
-    SOURCES.forEach(function (s) {
-      $("tab-" + s).setAttribute("aria-selected", s === src ? "true" : "false");
-      $("ctl-" + s).hidden = s !== src;
-    });
+    $("source").value = src;
+    SOURCES.forEach(function (s) { $("ctl-" + s).hidden = s !== src; });
     if (src !== "camera") stopCamera();
-    if (!S.image || src === "camera" || src === "keyboard") {
-      still.hidden = true; showOverlay(false); badge(""); S.image = null;
-      var ph = {
-        camera: canLiveCamera ? "<b>Live camera</b><span>Press Start camera, then fill the frame with the box label.</span>" : null,
-        photo: "<b>Take a photo of the label</b><span>Get the whole label in the picture, in focus. Every barcode is read at once.</span>",
-        imager: "<b>DS3678 imager</b><span>Needs the small helper program running on the PC the scanner is plugged into. See “How each source works” below.</span>",
-        keyboard: "<b>Scanner in keyboard mode</b><span>Aim at the MAC and pull, then the serial. With Picklist mode on, only the code under the dot is read.</span>"
-      }[src];
-      if (src === "camera" && !canLiveCamera) showCameraUnavailable(); else showPlaceholder(ph);
-    }
+    if (src !== "imager" && bridge.es) disconnectBridge();
+    live.frozen = false; $("liveResume").hidden = true;
+    still.hidden = true; showOverlay(false); badge(""); S.image = null; $("savedBar").hidden = true;
+    $("liveOpts").hidden = src === "keyboard";
+    var ph = {
+      camera: canLiveCamera ? "<b>Live camera</b><span>Press Start camera, then move from box to box. Each box saves itself.</span>" : null,
+      imager: "<b>Zebra SNAPI imager</b><span>Needs the Scan Station helper running on the PC the scanner is plugged into. Connect, then hold the trigger or press Start live view.</span>",
+      keyboard: "<b>Scanner in keyboard mode</b><span>Aim at the MAC and pull, then the serial. With Picklist mode on, only the code under the dot is read.</span>"
+    }[src];
+    if (src === "camera" && !canLiveCamera) showCameraUnavailable(); else showPlaceholder(ph);
     if (src === "keyboard") updateKb();
+    if (src === "imager" && S.helperHere && !bridge.es) connectBridge();
   }
-  SOURCES.forEach(function (s) { $("tab-" + s).addEventListener("click", function () { setSource(s); }); });
-
-  /* ---------------- photo input, drop, paste ---------------- */
-  function openFile(file) {
-    if (!file || !/^image\//.test(file.type)) { toast("That isn't an image file."); return; }
-    if (S.settings.source !== "photo") setSource("photo");
-    createImageBitmap(file, { imageOrientation: "from-image" }).catch(function () { return createImageBitmap(file); })
-      .then(function (bmp) { return processImageSource(bmp, file.name ? "" : "Pasted image"); }, function () { toast("This browser can't open that image."); });
-  }
-  $("photoInput").addEventListener("change", function (e) { var f = e.target.files[0]; e.target.value = ""; openFile(f); });
-  $("stage").addEventListener("dragover", function (e) { e.preventDefault(); });
-  $("stage").addEventListener("drop", function (e) { e.preventDefault(); var f = e.dataTransfer.files[0]; if (f) openFile(f); });
-  document.addEventListener("paste", function (e) {
-    var items = (e.clipboardData && e.clipboardData.items) || [];
-    for (var i = 0; i < items.length; i++) if (items[i].type.indexOf("image/") === 0) { e.preventDefault(); openFile(items[i].getAsFile()); return; }
-  });
+  $("source").addEventListener("change", function (e) { setSource(e.target.value); });
 
   /* ---------------- rendering ---------------- */
   function render() {
@@ -656,16 +718,22 @@
       $(k[4]).textContent = v ? "found" : "waiting";
       $(k[3]).textContent = v && k[0] === "mac" ? "OUI " + oui(v) : (v ? v.length + " characters" : "");
     });
+    var m = c.model || "";
+    $("slotModel").classList.toggle("filled", !!m); $("modelVal").classList.toggle("empty", !m);
+    $("modelVal").textContent = m || "Not found yet"; $("modelState").textContent = m ? "found" : "optional";
     $("prompt").hidden = !S.prompt; $("prompt").textContent = S.prompt;
+    $("teachSkip").hidden = !S.teach;
 
-    var labels = { mac: "MAC", sn: "Serial", ign: "Ignored", extra: "Extra", unk: "Unknown", cand: "Serial?" };
+    var labels = { mac: "MAC", sn: "Serial", model: "Model", ign: "Ignored", extra: "Extra", unk: "Unknown", cand: "Serial?" };
     $("codesEmpty").hidden = S.codes.length > 0;
-    var order = { mac: 0, sn: 1, cand: 2, extra: 3, unk: 4, ign: 5 };
+    var order = { mac: 0, sn: 1, model: 2, cand: 3, extra: 4, unk: 5, ign: 6 };
     var list = S.codes.slice().sort(function (a, b) { return (a.kind in order ? order[a.kind] : 9) - (b.kind in order ? order[b.kind] : 9); });
     $("codes").innerHTML = list.map(function (f) {
       var status = f.used === "saved" ? "saved" : f.used ? "in box" : "";
       var btns = "";
-      if (!f.used && !S.justSaved) {
+      if (S.teach) {
+        if (f !== S.teach.sn && f.kind !== "mac") btns = '<button class="small primary" type="button" data-model="' + f.id + '">This is the model</button>';
+      } else if (!f.used && !S.justSaved && f.kind !== "model") {
         if (macFromAny(f.v) && f.kind !== "mac") btns += '<button class="small" type="button" data-use="mac" data-id="' + f.id + '">Use as MAC</button>';
         if (f.kind !== "mac") {
           btns += '<button class="small" type="button" data-use="sn" data-id="' + f.id + '" title="Put this in the serial slot for this box only">Use as serial</button>';
@@ -681,6 +749,7 @@
     var real = S.rows.filter(function (r) { return !r.example; });
     var dups = real.filter(function (r) { return r.dupMac || r.dupSn; }).length;
     $("stats").innerHTML = real.length ? "<span><b>" + real.length + "</b> boxes</span>" + (dups ? "<span><b>" + dups + "</b> duplicates</span>" : "") : "<span>Showing example rows</span>";
+    $("barCount").innerHTML = real.length ? "<b>" + real.length + "</b> box" + (real.length === 1 ? "" : "es") + " logged" : "";
     var total = S.rows.length;
     $("rows").innerHTML = S.rows.map(function (r, i) {
       var flags = (r.example ? '<span class="chip ex">Example</span>' : "") +
@@ -689,6 +758,7 @@
         '<td class="num">' + (total - i) + '</td>' +
         '<td class="copy" data-copy="' + esc(r.mac ? fmtMac(r.mac) : "") + '" title="Click to copy">' + (r.mac ? esc(fmtMac(r.mac)) : '<span style="color:var(--muted)">none</span>') + '</td>' +
         '<td class="copy" data-copy="' + esc(r.sn || "") + '" title="Click to copy">' + (r.sn ? esc(r.sn) : '<span style="color:var(--muted)">none</span>') + '</td>' +
+        '<td class="copy model" data-copy="' + esc(r.model || "") + '" title="Click to copy">' + esc(r.model || "") + '</td>' +
         '<td class="num">' + fmtTime(r.t) + '</td><td>' + flags + '</td>' +
         '<td class="acts"><button class="small" type="button" data-swap="' + r.id + '">Swap</button><button class="small danger" type="button" data-del="' + r.id + '">Delete</button></td></tr>';
     }).join("");
@@ -705,6 +775,7 @@
     var id = p.dataset.id; var c = S.codes.find(function (x) { return String(x.id) === id; });
     if (!c) return;
     /* While a new layout is being taught, tapping an outline answers the question directly. */
+    if (S.teach) { if (c !== S.teach.sn && c.kind !== "mac") finishTeach(c); return; }
     if (S.prompt && c.kind !== "mac" && !c.used) { teachLayout(c); render(); return; }
     selectCode(c.id);
   });
@@ -712,6 +783,8 @@
     var l = e.target.closest("button[data-learn]");
     var find = function (id) { return S.codes.find(function (x) { return String(x.id) === id; }); };
     if (l) { var lf = find(l.dataset.learn); if (lf) { teachLayout(lf); render(); } return; }
+    var md = e.target.closest("button[data-model]");
+    if (md) { var mf = find(md.dataset.model); if (mf) finishTeach(mf); return; }
     var b = e.target.closest("button[data-use]");
     if (b) {
       var f = find(b.dataset.id); if (!f) return;
@@ -747,23 +820,21 @@
   $("clearCur").addEventListener("click", function () { resetBox(); render(); });
   $("camStart").addEventListener("click", function () { startCamera(); });
   $("camStop").addEventListener("click", function () { stopCamera(); showPlaceholder("<b>Camera stopped</b><span>Press Start camera to continue.</span>"); still.hidden = true; showOverlay(false); badge(""); });
-  $("camResume").addEventListener("click", resumeCamera);
+  $("liveResume").addEventListener("click", resumeLive);
+  $("teachSkip").addEventListener("click", function () { finishTeach(null); });
+  $("bridgeLive").addEventListener("click", function () { setBridgeLive(!bridge.liveOn); });
   $("camSelect").addEventListener("change", function (e) { startCamera(e.target.value); });
   $("camZoom").addEventListener("input", function (e) {
     S.settings.zoom = e.target.value; persist();
     if (cam.track) cam.track.applyConstraints({ advanced: [{ zoom: +e.target.value }] }).catch(function () {});
   });
-  $("camPause").checked = !!S.settings.camPause;
-  $("camPause").addEventListener("change", function (e) { S.settings.camPause = e.target.checked; persist(); });
+  $("livePause").checked = !!S.settings.camPause;
+  $("livePause").addEventListener("change", function (e) { S.settings.camPause = e.target.checked; persist(); });
   $("camTorch").addEventListener("click", function () {
     if (!cam.track) return; cam.torch = !cam.torch;
     cam.track.applyConstraints({ advanced: [{ torch: cam.torch }] }).catch(function () { toast("This camera's light can't be controlled"); });
   });
   $("bridgeConnect").addEventListener("click", connectBridge);
-  $("bridgeShoot").addEventListener("click", function () {
-    fetch(bridge.base + "/capture", { method: "POST" }).then(function (r) { return r.json(); })
-      .then(function (j) { if (!j.ok) toast(j.message || "The scanner didn't take a picture."); }, function () { toast("Can't reach the helper."); });
-  });
   $("bridgeUrl").value = S.settings.bridgeUrl;
   /* Served by the Scan Station helper? Then the helper is this page's own origin: connect without asking. */
   if (topLevel && /^https?:$/.test(location.protocol)) {
@@ -781,7 +852,7 @@
   function build(sep) {
     var rows = realRows(); if (!rows.length) return null;
     var cell = sep === "," ? csvCell : function (s) { return s == null ? "" : String(s); };
-    return ["MAC", "Serial", "Scanned"].join(sep) + "\n" + rows.map(function (r) { return [fmtMac(r.mac), r.sn || "", isoLocal(r.t)].map(cell).join(sep); }).join("\n");
+    return ["MAC", "Serial", "Model", "Scanned"].join(sep) + "\n" + rows.map(function (r) { return [fmtMac(r.mac), r.sn || "", r.model || "", isoLocal(r.t)].map(cell).join(sep); }).join("\n");
   }
   function copy(text, msg) {
     if (!text) { toast("No scanned boxes yet. Example rows aren't exported."); return; }
@@ -822,6 +893,11 @@
   /* ---------------- start ---------------- */
   /* v2: serial formats are learned per label layout. Drop the single global pattern the old version learned. */
   if (!S.settings.layoutsV2) { S.settings.layoutsV2 = true; S.settings.snPat = ""; $("snPat").value = ""; persist(); }
+  $("layouts").addEventListener("change", function (e) {
+    var inp = e.target.closest("input[data-name]"); if (!inp) return;
+    var L = layouts().find(function (x) { return x.id === inp.dataset.name; }); if (!L) return;
+    L.name = inp.value.trim(); persist(); toast(L.name ? "Boxes with this layout and no model barcode are logged as " + L.name : "Layout name cleared");
+  });
   $("layouts").addEventListener("click", function (e) {
     var b = e.target.closest("button[data-forget]"); if (!b) return;
     if (!b.dataset.armed) { b.dataset.armed = "1"; b.textContent = "Confirm"; setTimeout(function () { if (b.isConnected) { delete b.dataset.armed; b.textContent = "Forget"; } }, 3000); return; }
@@ -830,7 +906,7 @@
   renderLayouts();
   render();
   var hashSrc = location.hash.slice(1);
-  setSource(SOURCES.indexOf(hashSrc) >= 0 ? hashSrc : SOURCES.indexOf(S.settings.source) >= 0 ? S.settings.source : (canLiveCamera && topLevel ? "camera" : "photo"));
+  setSource(SOURCES.indexOf(hashSrc) >= 0 ? hashSrc : SOURCES.indexOf(S.settings.source) >= 0 ? S.settings.source : "camera");
   initDecoder().catch(function () {});
   window.__scanStation = { processRead: processRead, decodeCanvas: decodeCanvas, state: S };
 })();

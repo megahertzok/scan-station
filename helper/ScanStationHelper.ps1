@@ -3,7 +3,8 @@
 
   What it does
     - Talks to the scanner through Zebra's CoreScanner driver (installed with the Zebra Scanner SDK or 123Scan).
-    - Keeps the scanner in picture mode: every trigger pull takes a picture and sends it to the web page.
+    - Keeps the scanner in video mode and streams what it sees to the web page while the trigger is held
+      (or continuously, after the page's Start live view).
     - Serves the Scan Station web page at http://localhost:8737/ so the page and the helper share one origin.
 
   Requirements
@@ -80,8 +81,13 @@ namespace ScanStation
         const int OPC_REGISTER_FOR_EVENTS = 1001;
         const int OPC_PULL_TRIGGER = 2011;
         const int OPC_RELEASE_TRIGGER = 2012;
-        const int OPC_CAPTURE_IMAGE = 3000;     // put the scanner in picture mode
-        const int EVT_BARCODE = 1, EVT_IMAGE = 2;
+        const int OPC_CAPTURE_IMAGE = 3000;     // picture mode: each trigger pull takes one picture
+        const int OPC_CAPTURE_VIDEO = 4000;     // video mode: frames stream while the trigger is held
+        const int EVT_BARCODE = 1, EVT_IMAGE = 2, EVT_VIDEO = 4;
+        static long lastFrameTicks = 0;         // when the last video frame arrived
+        static long lastSentTicks = 0;
+        static volatile bool reentered = true;  // re-entered video mode since frames stopped
+        static volatile bool liveHeld = false;  // the page asked us to hold the trigger (continuous live view)
 
         static __CS_TYPE__ cs;
         static volatile int scannerId = -1;
@@ -134,14 +140,22 @@ namespace ScanStation
                 if (st != 0) { SetStatus("The CoreScanner driver didn't start (error " + st + "). Reinstall the Zebra CoreScanner driver."); return; }
                 Hook(cs, "ImageEvent", OnImage);
                 Hook(cs, "BarcodeEvent", OnBarcode);
-                string inXml = "<inArgs><cmdArgs><arg-int>2</arg-int><arg-int>" + EVT_BARCODE + "," + EVT_IMAGE + "</arg-int></cmdArgs></inArgs>";
+                Hook(cs, "VideoEvent", OnVideo);
+                string inXml = "<inArgs><cmdArgs><arg-int>3</arg-int><arg-int>" + EVT_BARCODE + "," + EVT_IMAGE + "," + EVT_VIDEO + "</arg-int></cmdArgs></inArgs>";
                 string outXml;
                 cs.ExecCommand(OPC_REGISTER_FOR_EVENTS, ref inXml, out outXml, out st);
                 if (st != 0) Log("RegisterForEvents returned " + st);
+                int tick = 0;
                 while (running)
                 {
-                    try { FindScanner(); } catch (Exception e) { Log("Scanner check failed: " + e.Message); }
-                    Thread.Sleep(4000);
+                    if (tick++ % 8 == 0) { try { FindScanner(); } catch (Exception e) { Log("Scanner check failed: " + e.Message); } }
+                    // When the trigger is released the scanner drops back to barcode mode. Once frames stop, put it back in video mode.
+                    if (!reentered && scannerId >= 0 && DateTime.UtcNow.Ticks - lastFrameTicks > TimeSpan.TicksPerMillisecond * 800)
+                    {
+                        reentered = true;
+                        try { EnterVideoMode(false); if (liveHeld) Exec(OPC_PULL_TRIGGER); } catch { }
+                    }
+                    Thread.Sleep(500);
                 }
             }
             catch (Exception e)
@@ -195,7 +209,7 @@ namespace ScanStation
                     {
                         scannerId = id; scannerModel = model;
                         Log("Found " + model + " (scanner ID " + id + ") in SNAPI mode");
-                        EnterPictureMode();
+                        EnterVideoMode(true);
                     }
                     return;
                 }
@@ -213,11 +227,56 @@ namespace ScanStation
             return st;
         }
 
-        static void EnterPictureMode()
+        static void EnterVideoMode(bool announce)
         {
-            int st = Exec(OPC_CAPTURE_IMAGE);
-            if (st == 0) SetStatus("Ready: " + scannerModel + ". Aim at the whole label and pull the trigger to take a picture.");
-            else SetStatus("The scanner didn't switch to picture mode (error " + st + ").");
+            int st = Exec(OPC_CAPTURE_VIDEO);
+            if (st != 0) SetStatus("The scanner didn't switch to video mode (error " + st + ").");
+            else if (announce) SetStatus("Ready: " + scannerModel + ". Hold the trigger, or press Start live view, to stream what the scanner sees.");
+        }
+
+        /* Continuous live view: hold the trigger for the page. The page repeats on=1 every few seconds as a keep-alive. */
+        public static bool SetLive(bool on, out string message)
+        {
+            if (scannerId < 0) { message = status; return false; }
+            liveHeld = on;
+            int st = 0;
+            if (on)
+            {
+                bool flowing = DateTime.UtcNow.Ticks - lastFrameTicks < TimeSpan.TicksPerMillisecond * 1500;
+                if (!flowing) { EnterVideoMode(false); st = Exec(OPC_PULL_TRIGGER); }
+            }
+            else st = Exec(OPC_RELEASE_TRIGGER);
+            message = st == 0 ? (on ? "Live view on" : "Live view off") : "The scanner refused the trigger command (error " + st + ").";
+            return st == 0;
+        }
+
+        static byte[] FindBytes(object[] args)
+        {
+            foreach (object o in args)
+            {
+                byte[] b = o as byte[];
+                if (b != null && b.Length > 100) return b;
+                Array a = o as Array;
+                if (a != null && a.Length > 100) { b = new byte[a.Length]; try { Array.Copy(a, b, a.Length); return b; } catch { } }
+            }
+            return null;
+        }
+
+        // VideoEvent(eventType, size, frameData, scannerData): one JPEG frame
+        static void OnVideo(object[] args)
+        {
+            try
+            {
+                lastFrameTicks = DateTime.UtcNow.Ticks; reentered = false;
+                if (lastFrameTicks - lastSentTicks < TimeSpan.TicksPerMillisecond * 60) return;   // about 15 frames a second at most
+                byte[] bytes = FindBytes(args);
+                if (bytes == null) return;
+                lock (clientsLock) { if (clients.Count == 0) return; }
+                lastSentTicks = lastFrameTicks;
+                string mime = bytes.Length > 1 && bytes[0] == 0x42 && bytes[1] == 0x4D ? "image/bmp" : "image/jpeg";
+                Broadcast("{\"type\":\"frame\",\"mime\":\"" + mime + "\",\"data\":\"" + Convert.ToBase64String(bytes) + "\"}");
+            }
+            catch (Exception e) { Log("Video error: " + e.Message); }
         }
 
         public static bool PullTrigger(out string message)
@@ -255,7 +314,7 @@ namespace ScanStation
             }
             catch (Exception e) { Log("Picture error: " + e.Message); }
             // The scanner drops back to barcode mode after a picture; put it back in picture mode.
-            ThreadPool.QueueUserWorkItem(delegate { Thread.Sleep(300); try { EnterPictureMode(); } catch { } });
+            ThreadPool.QueueUserWorkItem(delegate { Thread.Sleep(300); try { EnterVideoMode(false); } catch { } });
         }
 
         // BarcodeEvent(eventType, scanDataXml)
@@ -378,7 +437,8 @@ namespace ScanStation
                 string[] first = lines[0].Split(' ');
                 if (first.Length < 2) return;
                 string method = first[0], path = first[1];
-                int q = path.IndexOf('?'); if (q >= 0) path = path.Substring(0, q);
+                string query = "";
+                int q = path.IndexOf('?'); if (q >= 0) { query = path.Substring(q + 1); path = path.Substring(0, q); }
                 path = Uri.UnescapeDataString(path);
                 string origin = "";
                 foreach (string l in lines) if (l.StartsWith("Origin:", StringComparison.OrdinalIgnoreCase)) origin = l.Substring(7).Trim();
@@ -404,6 +464,11 @@ namespace ScanStation
                 {
                     string j = "{\"helper\":true,\"scanner\":" + (scannerId >= 0 ? Json(scannerModel) : "null") + ",\"status\":" + Json(status) + "}";
                     Send(s, "200 OK", "application/json", Encoding.UTF8.GetBytes(j), cors); return;
+                }
+                if (path == "/live" && method == "POST")
+                {
+                    string msg; bool ok = SetLive(query.Contains("on=1"), out msg);
+                    Send(s, "200 OK", "application/json", Encoding.UTF8.GetBytes("{\"ok\":" + (ok ? "true" : "false") + ",\"message\":" + Json(msg) + "}"), cors); return;
                 }
                 if (path == "/capture" && method == "POST")
                 {
