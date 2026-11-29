@@ -83,7 +83,7 @@
     if (format && S.settings.ignRetail && isRetail(format)) return { kind: "ign", val: v, v: v, why: "product barcode (" + format + ")" };
     var ign = safeRe(S.settings.ignPat), snRe = safeRe(S.settings.snPat);
     var hex = v.replace(/[:\-.\s]/g, ""), hasSep = hex.length !== v.replace(/\s/g, "").length;
-    var snMatch = snRe ? snRe.test(v) : false;
+    var snMatch = (snRe ? snRe.test(v) : false) || layouts().some(function (L) { var r = safeRe(L.re); return r && r.test(v); });
     if (/^[0-9a-f]{12}$/i.test(hex)) {
       if (hasSep || /[a-f]/i.test(hex)) return { kind: "mac", val: hex.toUpperCase(), v: v };
       /* 12 digits only: some vendors (e.g. Ruckus) use 12-digit serials, and UPC-A is 12 digits too. */
@@ -95,42 +95,92 @@
       return { kind: "ign", val: v, v: v, why: "12-digit number, likely a UPC" };
     }
     if (ign && ign.test(v)) return { kind: "ign", val: v, v: v, why: "matches the ignore pattern" };
-    if (snRe) return snMatch ? { kind: "sn", val: v, v: v } : { kind: "ign", val: v, v: v, why: "not a MAC or serial" };
     return { kind: "sn", val: v, v: v };
   }
   function polyY(c) { return c.poly ? Math.min.apply(null, c.poly.map(function (p) { return p.y; })) : 0; }
+  function layouts() { return Array.isArray(S.settings.layouts) ? S.settings.layouts : (S.settings.layouts = []); }
+  var MIN_SN = 5;   /* nothing shorter is a serial number: country codes, quantities, revisions */
+
+  /* ---- label geometry ----
+     Positions are measured in the MAC barcode's own frame: origin at its centre, x along its bars' reading
+     direction, both axes scaled by its length. That frame moves, scales and turns with the label, so a serial
+     that sits "half a MAC-width below the MAC" stays there whether the camera is near, far or tilted. */
+  function centroid(poly) { var x = 0, y = 0; poly.forEach(function (p) { x += p.x; y += p.y; }); return { x: x / poly.length, y: y / poly.length }; }
+  function relPos(macPoly, poly) {
+    var ex = { x: macPoly[1].x - macPoly[0].x, y: macPoly[1].y - macPoly[0].y }, w2 = ex.x * ex.x + ex.y * ex.y;
+    if (!w2) return null;
+    var o = centroid(macPoly), c = centroid(poly), d = { x: c.x - o.x, y: c.y - o.y };
+    var len = Math.hypot(poly[1].x - poly[0].x, poly[1].y - poly[0].y) / Math.sqrt(w2);
+    return { u: (d.x * ex.x + d.y * ex.y) / w2, v: (-d.x * ex.y + d.y * ex.x) / w2, w: len };
+  }
+  var POS_TOL = 0.6;   /* in MAC-barcode lengths */
+  function posFits(L, mac, c) {
+    if (!L.pos) return { ok: true, d: 1 };
+    if (!mac || !mac.poly || !c.poly) return { ok: !c.poly, d: 1 };   /* keyboard reads have no position */
+    var p = relPos(mac.poly, c.poly); if (!p) return { ok: false };
+    var d = Math.hypot(p.u - L.pos.u, p.v - L.pos.v);
+    var sizeOk = !L.pos.w || !p.w || Math.abs(Math.log(p.w / L.pos.w)) < 0.55;
+    return { ok: d <= POS_TOL && sizeOk, d: d };
+  }
+  /* Pick the serial among the non-MAC codes using the trained layouts. Never guesses on an untrained label. */
+  function resolveSerial(mac, sns, aimed) {
+    if (!sns.length) return {};
+    var best = null;
+    layouts().forEach(function (L) {
+      var re = safeRe(L.re); if (!re) return;
+      sns.forEach(function (c) {
+        if (!re.test(c.v)) return;
+        if (L.fmt && c.format && L.fmt !== c.format) return;
+        var f = posFits(L, mac, c); if (!f.ok) return;
+        if (!best || f.d < best.d) best = { c: c, L: L, d: f.d };
+      });
+    });
+    if (best) return { sn: best.c, layout: best.L };
+    var manual = safeRe(S.settings.snPat);
+    if (manual) { var m = sns.filter(function (c) { return manual.test(c.v); }); if (m.length) return { sn: m[0] }; }
+    if (aimed) return { sn: sns[0] };   /* keyboard scanner: the person aimed at this one code */
+    /* A MAC from a product we've trained: the serial just wasn't read in this frame. Wait instead of asking. */
+    var oui = mac ? mac.val.slice(0, 6) : "";
+    if (oui && layouts().some(function (L) { return (L.ouis || []).indexOf(oui) >= 0; })) return { waiting: true };
+    return { ask: true };
+  }
   /* Sort a list of reads without changing anything. Used by the live camera to decide whether a frame is good. */
-  function analyze(items) {
-    var hasRule = !!safeRe(S.settings.snPat), macs = [], sns = [], seen = {};
+  function analyze(items, opts) {
+    opts = opts || {};
+    var macs = [], seen = {};
     var out = items.filter(function (it) { var k = it.text + "|" + (it.format || ""); if (seen[k]) return false; seen[k] = 1; return true; })
       .map(function (it) { var c = classify(it.text, it.format); return Object.assign({}, it, { kind: c.kind, val: c.val, v: c.v, note: c.why || "", weak: !!c.weak }); });
     /* Top of the label first, so "the first MAC" is stable from frame to frame. */
     out.sort(function (a, b) { return polyY(a) - polyY(b); });
     /* An all-digit "MAC" next to a real one (letters or separators) is really a numeric serial. */
     if (out.some(function (c) { return c.kind === "mac" && !c.weak; }))
-      out.forEach(function (c) { if (c.kind === "mac" && c.weak) { c.kind = hasRule && !safeRe(S.settings.snPat).test(c.v) ? "ign" : "sn"; c.val = c.v; c.weak = false; } });
-    out.forEach(function (c) { if (c.kind === "mac") macs.push(c); else if (c.kind === "sn") sns.push(c); });
+      out.forEach(function (c) { if (c.kind === "mac" && c.weak) { c.kind = "sn"; c.val = c.v; c.weak = false; } });
+    out.forEach(function (c) { if (c.kind === "sn" && c.v.length < MIN_SN) { c.kind = "ign"; c.note = "too short to be a serial"; } });
+    out.forEach(function (c) { if (c.kind === "mac") macs.push(c); });
     var distinctMacs = macs.filter(function (m, i) { return macs.findIndex(function (x) { return x.val === m.val; }) === i; });
-    return { codes: out, macs: distinctMacs, sns: sns, mac: distinctMacs[0] || null,
-             sn: sns.length === 1 || (sns.length > 1 && hasRule) ? sns[0] : null,
-             ambiguous: sns.length > 1 && !hasRule };
+    var mac = distinctMacs[0] || null;
+    var sns = out.filter(function (c) { return c.kind === "sn"; });
+    var r = resolveSerial(mac, sns, !!opts.aimed && out.length === 1);
+    return { codes: out, macs: distinctMacs, sns: sns, mac: mac, sn: r.sn || null, layout: r.layout || null,
+             ambiguous: !!r.ask, waiting: !!r.waiting };
   }
 
   /* ---------------- processing a read ---------------- */
   var codeSeq = 0;
   function processRead(items, opts) {
     opts = opts || {};
-    var a = analyze(items);
-    var keepBox = opts.keepBox;          /* keyboard picklist: one code per pull, keep the other slot */
+    var keepBox = opts.keepBox;
+    var a = analyze(items, { aimed: keepBox });          /* keyboard picklist: one code per pull, keep the other slot */
     if (!keepBox) S.cur = { mac: null, sn: null };
     S.prompt = ""; S.justSaved = false; S.sel = null;
     a.codes.forEach(function (c) { c.id = ++codeSeq; c.used = false; });
     a.macs.slice(1).forEach(function (m) { m.kind = "extra"; m.note = "second MAC on the label; using the first one"; });
     a.codes.forEach(function (c) { if (c.kind === "mac" && a.macs.indexOf(c) < 0 && c !== a.mac) { c.kind = "extra"; c.note = "same MAC repeated"; } });
-    if (a.sns.length > 1 && !a.ambiguous) a.sns.slice(1).forEach(function (s) { s.kind = "extra"; s.note = "also matches the serial format; using the first one"; });
+    if (a.sn) a.sns.forEach(function (s) { if (s !== a.sn) { s.kind = "ign"; s.note = a.layout ? "not where the trained layout puts the serial" : "not the serial"; } });
+    else if (!a.ambiguous) a.sns.forEach(function (s) { s.kind = "ign"; s.note = "doesn't match a trained layout"; });
     if (a.ambiguous) {
       a.sns.forEach(function (s) { s.kind = "cand"; s.note = "could be the serial"; });
-      S.prompt = a.sns.length + " codes could be the serial. Press “Learn as serial” on the right one below (or tap its outline first). You only do this once per product.";
+      S.prompt = "New label layout. Tap the serial number's outline on the picture, or press \u201cThis is the serial\u201d below. The page remembers where it sits, so you only do this once per layout.";
     }
     S.codes = keepBox ? a.codes.concat(S.codes.filter(function (c) { return c.used; })).slice(0, 12) : a.codes;
     if (a.mac) assign("mac", a.mac.val, a.mac);
@@ -184,19 +234,53 @@
     });
     return "^" + pre + body + "$";
   }
-  function learnSerial(f) {
-    var cur = S.settings.snPat, re = safeRe(cur), pat = learnPattern(f.v);
-    if (!(re && re.test(f.v))) S.settings.snPat = cur ? cur + "|" + pat : pat;
-    $("snPat").value = S.settings.snPat; $("snPat").classList.remove("invalid");
-    persist();
-    var newRe = safeRe(S.settings.snPat);
-    var clash = S.codes.filter(function (x) { return x !== f && x.kind !== "mac" && newRe.test(x.v); });
-    S.codes.forEach(function (x) { if (x !== f && x.kind === "cand") { x.kind = "ign"; x.note = "not the serial"; } });
+  /* With a known position the format can be loose (length and character kind); position does the rest.
+     Without one (keyboard scanner) keep the stricter shape, including any letter prefix. */
+  function loosePattern(v) {
+    var s = v.toUpperCase();
+    if (/^\d+$/.test(s)) return "^\\d{" + s.length + "}$";
+    if (/^[A-Z0-9]+$/.test(s)) return "^[A-Z0-9]{" + s.length + "}$";
+    return learnPattern(v);
+  }
+  function teachLayout(f) {
+    var mac = S.codes.find(function (c) { return c.kind === "mac" && c.used; }) || S.codes.find(function (c) { return c.kind === "mac"; });
+    var pos = mac && mac.poly && f.poly ? relPos(mac.poly, f.poly) : null;
+    var re = pos ? loosePattern(f.v) : learnPattern(f.v);
+    var macHex = mac ? macFromAny(mac.v) : null, oui = macHex ? macHex.slice(0, 6) : "";
+    var same = layouts().find(function (L) {
+      return L.re === re && (L.fmt || "") === (f.format || "") && !L.pos === !pos && (!pos || Math.hypot(L.pos.u - pos.u, L.pos.v - pos.v) <= POS_TOL);
+    });
+    if (same) { if (oui && (same.ouis || (same.ouis = [])).indexOf(oui) < 0) same.ouis.push(oui); }
+    else layouts().push({ id: Date.now().toString(36), re: re, fmt: f.format || "", pos: pos ? { u: +pos.u.toFixed(3), v: +pos.v.toFixed(3), w: +pos.w.toFixed(3) } : null,
+                         ouis: oui ? [oui] : [], example: f.v, created: Date.now() });
+    persist(); renderLayouts();
+    S.codes.forEach(function (x) { if (x !== f && (x.kind === "cand" || x.kind === "sn")) { x.kind = "ign"; x.note = "not the serial"; } });
     S.prompt = "";
-    f.kind = "sn"; f.note = "learned as the serial format";
+    f.kind = "sn"; f.note = "taught as the serial";
     assign("sn", f.v, f);
-    toast(clash.length ? "Learned, but the format also matches " + clash[0].v + ". Tighten it under Matching rules." : "Learned serial format " + pat);
+    toast(same ? "Added this MAC range to an existing layout." : "Layout saved. Boxes like this are now read automatically.");
     afterManualFix();
+  }
+  function describeLayout(L) {
+    var shape = /\\d\{(\d+)\}\$$/.test(L.re) && L.re.indexOf("A-Z") < 0 ? "digits" : "letters and digits";
+    var n = (L.example || "").length;
+    var where = "";
+    if (L.pos) {
+      var h = Math.abs(L.pos.u) < 0.25 ? "" : L.pos.u > 0 ? "right" : "left";
+      var vv = Math.abs(L.pos.v) < 0.1 ? "" : L.pos.v > 0 ? "below" : "above";
+      where = (vv && h ? vv + " and to the " + h + " of" : vv ? vv : h ? "to the " + h + " of" : "next to") + " the MAC";
+    } else where = "no position (taught from the keyboard scanner)";
+    return { title: "Serial like " + L.example, detail: n + " " + shape + (L.fmt ? ", " + L.fmt : "") + ", " + where +
+             ((L.ouis || []).length ? " \u00b7 MAC starts " + L.ouis.map(function (o) { return o.match(/.{2}/g).join(":"); }).join(", ") : "") };
+  }
+  function renderLayouts() {
+    var list = layouts(), el = $("layouts");
+    $("layoutsEmpty").hidden = list.length > 0;
+    el.innerHTML = list.map(function (L) {
+      var d = describeLayout(L);
+      return '<li><div style="min-width:0"><div class="raw">' + esc(d.title) + '</div><div class="sub">' + esc(d.detail) + '</div></div>' +
+        '<button class="small danger" type="button" data-forget="' + esc(L.id) + '">Forget</button></li>';
+    }).join("");
   }
 
   /* ---------------- decoder ----------------
@@ -386,23 +470,33 @@
         var w = v.videoWidth, h = v.videoHeight, t0 = performance.now();
         work.width = w; work.height = h; wctx.drawImage(v, 0, 0, w, h);
         var items = await decodeCanvas(work, wctx, LIVE_OPTS);
+        var pre = analyze(items);
+        if (items.length && (!pre.mac || (!pre.sn && !pre.ambiguous))) {
+          /* Something is missing: look again at just the label area, magnified, to catch small or thin barcodes. */
+          var more = await decodeRegion(work, items, 2);
+          var have = {}; items.forEach(function (it) { have[it.text] = 1; });
+          more.forEach(function (it) { if (!have[it.text]) { items.push(it); have[it.text] = 1; } });
+        }
         cam.frames.push(performance.now() - t0); if (cam.frames.length > 10) cam.frames.shift();
         if (cam.frozen || !cam.running) { cam.busy = false; return setTimeout(loop, 30); }
         var a = analyze(items);
         a.codes.forEach(function (c, i) { c.id = "live" + i; });
         drawOverlay(w, h, a.codes);
         var logged = a.mac && isLogged(a.mac.val);
-        var key = a.mac && (a.sn || a.ambiguous) && !logged ? a.mac.val + "|" + (a.sn ? a.sn.val : "?") : "";
+        /* An untrained label is only asked about once the same set of codes has been seen in 3 frames,
+           so a frame where the serial simply didn't decode doesn't trigger a question. */
+        var key = a.mac && (a.sn || a.ambiguous) && !logged ? a.mac.val + "|" + (a.sn ? a.sn.val : "?" + a.sns.map(function (c) { return c.v; }).sort().join(",")) : "";
         var ms = Math.round(cam.frames.reduce(function (x, y) { return x + y; }, 0) / cam.frames.length);
         var speed = "  \u00b7 " + ms + " ms/frame";
         if (!items.length) badge("Looking for a label…" + speed);
         else if (logged) badge("Already logged " + fmtMac(a.mac.val) + ". Next box." + speed);
         else if (!a.mac) badge(items.length + " codes, no MAC yet. Get closer or zoom in." + speed);
-        else if (!a.sn && !a.ambiguous) badge("MAC found, looking for the serial…" + speed);
+        else if (!a.sn && !a.ambiguous) badge("MAC found, looking for the serial" + (a.waiting ? " where this layout puts it" : "") + "…" + speed);
+        else if (a.ambiguous) badge("New label layout. Hold steady…" + speed);
         else badge("Hold steady…" + speed);
         if (key) {
           cam.streak = key === cam.lastKey ? cam.streak + 1 : 1; cam.lastKey = key;
-          if (cam.streak >= 2) {
+          if (cam.streak >= (a.ambiguous ? 3 : 2)) {
             cam.streak = 0;
             var pause = a.ambiguous || $("camPause").checked;
             if (pause) {
@@ -413,13 +507,30 @@
             var saved = processRead(items, { quiet: true });
             drawOverlay(w, h, S.codes);
             if (saved) flashSaved("Saved #" + S.rows.filter(function (r) { return !r.example; }).length + "  " + fmtMac(S.lastSaved.mac) + "  " + S.lastSaved.sn);
-            if (pause) { badge(saved ? "Saved. Press Next box." : "Pick the serial below. Scanning continues after."); $("camResume").hidden = false; }
+            if (pause) { badge(saved ? "Saved. Press Next box." : "Tap the serial number's outline. Scanning continues after."); $("camResume").hidden = false; }
           }
         } else { cam.streak = 0; cam.lastKey = ""; }
       } catch (e) { badge(e.message); }
       cam.busy = false;
     }
     setTimeout(loop, 30);
+  }
+  var zoomCanvas = document.createElement("canvas"), zctx = zoomCanvas.getContext("2d", { willReadFrequently: true });
+  async function decodeRegion(src, items, scale) {
+    var xs = [], ys = [];
+    items.forEach(function (it) { (it.poly || []).forEach(function (p) { xs.push(p.x); ys.push(p.y); }); });
+    if (!xs.length) return [];
+    var x0 = Math.min.apply(null, xs), x1 = Math.max.apply(null, xs), y0 = Math.min.apply(null, ys), y1 = Math.max.apply(null, ys);
+    var padX = (x1 - x0) * 0.35 + 40, padY = (y1 - y0) * 0.6 + 40;
+    x0 = Math.max(0, x0 - padX); y0 = Math.max(0, y0 - padY); x1 = Math.min(src.width, x1 + padX); y1 = Math.min(src.height, y1 + padY);
+    var w = x1 - x0, h = y1 - y0;
+    scale = Math.min(scale, Math.sqrt(4e6 / Math.max(1, w * h)));   /* keep it under ~4 megapixels */
+    if (scale <= 1.05) return [];
+    zoomCanvas.width = Math.round(w * scale); zoomCanvas.height = Math.round(h * scale);
+    zctx.imageSmoothingQuality = "high";
+    zctx.drawImage(src, x0, y0, w, h, 0, 0, zoomCanvas.width, zoomCanvas.height);
+    var res = await decodeCanvas(zoomCanvas, zctx, LIVE_OPTS);
+    return res.map(function (r) { return Object.assign(r, { poly: r.poly.map(function (p) { return { x: p.x / scale + x0, y: p.y / scale + y0 }; }) }); });
   }
   function resumeCamera() {
     if (!cam.running) return;
@@ -558,7 +669,7 @@
         if (macFromAny(f.v) && f.kind !== "mac") btns += '<button class="small" type="button" data-use="mac" data-id="' + f.id + '">Use as MAC</button>';
         if (f.kind !== "mac") {
           btns += '<button class="small" type="button" data-use="sn" data-id="' + f.id + '" title="Put this in the serial slot for this box only">Use as serial</button>';
-          btns += '<button class="small' + (f.kind === "cand" ? " primary" : "") + '" type="button" data-learn="' + f.id + '" title="Use it now and recognize this serial format from now on">Learn as serial</button>';
+          btns += '<button class="small' + (f.kind === "cand" ? " primary" : "") + '" type="button" data-learn="' + f.id + '" title="Save this box and remember where the serial sits on this label">This is the serial</button>';
         }
       }
       var sub = [f.format, status, f.note].filter(Boolean).join(" · ");
@@ -592,12 +703,15 @@
   $("overlay").addEventListener("click", function (e) {
     var p = e.target.closest("polygon[data-id]"); if (!p) return;
     var id = p.dataset.id; var c = S.codes.find(function (x) { return String(x.id) === id; });
-    if (c) selectCode(c.id);
+    if (!c) return;
+    /* While a new layout is being taught, tapping an outline answers the question directly. */
+    if (S.prompt && c.kind !== "mac" && !c.used) { teachLayout(c); render(); return; }
+    selectCode(c.id);
   });
   $("codes").addEventListener("click", function (e) {
     var l = e.target.closest("button[data-learn]");
     var find = function (id) { return S.codes.find(function (x) { return String(x.id) === id; }); };
-    if (l) { var lf = find(l.dataset.learn); if (lf) { learnSerial(lf); render(); afterManualFix(); } return; }
+    if (l) { var lf = find(l.dataset.learn); if (lf) { teachLayout(lf); render(); } return; }
     var b = e.target.closest("button[data-use]");
     if (b) {
       var f = find(b.dataset.id); if (!f) return;
@@ -706,6 +820,14 @@
   });
 
   /* ---------------- start ---------------- */
+  /* v2: serial formats are learned per label layout. Drop the single global pattern the old version learned. */
+  if (!S.settings.layoutsV2) { S.settings.layoutsV2 = true; S.settings.snPat = ""; $("snPat").value = ""; persist(); }
+  $("layouts").addEventListener("click", function (e) {
+    var b = e.target.closest("button[data-forget]"); if (!b) return;
+    if (!b.dataset.armed) { b.dataset.armed = "1"; b.textContent = "Confirm"; setTimeout(function () { if (b.isConnected) { delete b.dataset.armed; b.textContent = "Forget"; } }, 3000); return; }
+    S.settings.layouts = layouts().filter(function (L) { return L.id !== b.dataset.forget; }); persist(); renderLayouts(); toast("Layout forgotten");
+  });
+  renderLayouts();
   render();
   var hashSrc = location.hash.slice(1);
   setSource(SOURCES.indexOf(hashSrc) >= 0 ? hashSrc : SOURCES.indexOf(S.settings.source) >= 0 ? S.settings.source : (canLiveCamera && topLevel ? "camera" : "photo"));

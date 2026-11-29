@@ -111,6 +111,7 @@ header.top { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px
 .row-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 
 .codes { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+#layouts li { grid-template-columns: minmax(0, 1fr) auto; }
 .codes li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 7px 6px; border-top: 1px solid var(--line); border-radius: 4px; }
 .codes li:first-child { border-top: 0; }
 .codes li.sel { background: var(--sunk); outline: 2px solid var(--accent); }
@@ -303,7 +304,9 @@ code { font-family: var(--f-mono); font-size: 0.88em; background: var(--sunk); p
       </ul>
       <h3>First box of a new product</h3>
       <ul>
-        <li>If more than one code could be the serial, the outlines turn yellow and dashed. Press <b>Learn as serial</b> on the right code. The page remembers that serial format, so later boxes are automatic.</li>
+        <li>On a label layout it hasn't seen, the page never guesses. It freezes the picture with possible serials outlined in dashed yellow. Tap the serial's outline (or press <b>This is the serial</b>).</li>
+        <li>It remembers the serial's length, barcode type and where it sits relative to the MAC barcode. On later boxes only a code in that spot counts, so country of origin, part numbers and quantities are ignored even when they're read first.</li>
+        <li>Each layout is listed under Matching rules → Trained label layouts. Forget one there if it was taught wrong.</li>
       </ul>
     </div>
   </details>
@@ -324,10 +327,15 @@ code { font-family: var(--f-mono); font-size: 0.88em; background: var(--sunk); p
         <label for="caseSel">MAC letter case</label>
         <select id="caseSel"><option value="upper">Uppercase</option><option value="lower">Lowercase</option></select>
       </div>
+      <div class="field" style="grid-column: 1 / -1">
+        <span style="font-size:.8rem;font-weight:600">Trained label layouts</span>
+        <ul class="codes" id="layouts"></ul>
+        <p class="empty-note" id="layoutsEmpty">None yet. The first box of each layout asks you to tap its serial.</p>
+      </div>
       <div class="field">
-        <label for="snPat">Serial number format (learned or typed regex)</label>
-        <input id="snPat" class="mono" type="text" spellcheck="false" placeholder="Learned from your first box">
-        <span class="hint">Blank: anything that isn't a MAC counts as the serial, and you're asked when there's more than one.</span>
+        <label for="snPat">Extra serial pattern (regex, optional)</label>
+        <input id="snPat" class="mono" type="text" spellcheck="false" placeholder="e.g. ^CN[A-Z0-9]{8}$">
+        <span class="hint">Accepts matching codes anywhere on the label when no trained layout applies. Usually leave blank.</span>
       </div>
       <div class="field">
         <label for="ignPat">Ignore pattern (regex)</label>

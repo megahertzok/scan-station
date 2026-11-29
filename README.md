@@ -51,7 +51,9 @@ This repository is set up for GitHub Pages, which serves the page over HTTPS (li
 Then move from box to box:
 - When the MAC and serial are read in two frames in a row, the box is saved with a beep and a green bar, and scanning continues.
 - A box already in the log is skipped, so leaving it in view doesn't log it twice.
-- The first box of a new product pauses once and asks which code is the serial (**Learn as serial**). The format is remembered.
+- The first box of a new label layout pauses once: tap the serial's outline. The page remembers the serial's length, barcode type and **where it sits relative to the MAC barcode**, so country of origin, part numbers and quantities are ignored on later boxes even when they're read first. It works at any distance or angle, and upside down.
+- Until a layout is trained the page never guesses a serial. Codes shorter than 5 characters are never taken as serials.
+- Trained layouts are listed under **Matching rules**. Forget one there if it was taught wrong.
 - Use **Zoom** (on phones that offer it) instead of holding the phone very close, and **Light** in dim spots.
 - Tick **Pause after each box** if you'd rather check each read before moving on.
 
