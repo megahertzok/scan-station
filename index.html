@@ -156,6 +156,8 @@ select, input[type=text] { font: inherit; font-size: 0.9rem; padding: 6px 10px; 
 .store.warn { background: var(--warn-soft); border-left-color: var(--warn-line); }
 .store.ok { background: var(--brand-soft); border-left-color: var(--brand); }
 .store.bad { background: var(--bad-soft); border-left-color: var(--bad); }
+.imports { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.imports .lbl { font-size: 0.8rem; font-weight: 600; color: var(--muted); }
 .exports { display: flex; gap: 8px; flex-wrap: wrap; }
 .tablewrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; max-height: 640px; overflow-y: auto; }
 table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
@@ -297,6 +299,11 @@ code { font-family: var(--f-mono); font-size: 0.86em; background: var(--sunk); p
           <button id="copySns" type="button">Copy serials</button>
           <button id="clearAll" class="danger" type="button">Clear all</button>
         </div>
+        <div class="imports" id="imports" hidden>
+          <span class="lbl">Import file for</span>
+          <button id="dlAruba" class="small" type="button" title="Serial_No, MAC_Address">Aruba Central</button>
+          <button id="dlExtreme" class="small" type="button" title="SerialNumber">ExtremeCloud IQ</button>
+        </div>
         <div class="tablewrap">
           <table>
             <thead><tr><th>#</th><th>MAC</th><th>Serial</th><th>Model</th><th>Time</th><th></th><th></th></tr></thead>
@@ -337,6 +344,12 @@ code { font-family: var(--f-mono); font-size: 0.86em; background: var(--sunk); p
         <li>Safari (including every browser on iPhone) may also erase a site's data if the site isn't opened for 7 days.</li>
         <li>A phone and a PC keep separate logs. Press <b>Download CSV</b> when you finish a batch; the counter above the buttons shows how many boxes haven't been downloaded yet.</li>
       </ul>
+      <h3>Import files</h3>
+      <ul>
+        <li><b>Aruba Central</b>: <code>Serial_No</code> and <code>MAC_Address</code> (MAC as <code>11:22:33:44:AA:BB</code>). Boxes without a MAC are left out.</li>
+        <li><b>ExtremeCloud IQ</b>: <code>SerialNumber</code> only, as its template asks for unused columns to be removed.</li>
+        <li>Each serial appears once, and boxes without a serial are left out; the message after downloading says what was skipped. The files include every box in the log, so clear the log between batches for different vendors.</li>
+      </ul>
       <h3>Keyboard scanner</h3>
       <ul>
         <li>The scanner in its normal USB keyboard mode. Turn on Picklist mode so it reads only the code under the aiming dot, then aim at the MAC and the serial one at a time.</li>
@@ -373,7 +386,7 @@ code { font-family: var(--f-mono); font-size: 0.86em; background: var(--sunk); p
       <div class="field">
         <label for="ignPat">Ignore pattern (regex)</label>
         <input id="ignPat" class="mono" type="text" spellcheck="false">
-        <span class="hint">Default skips plain product numbers (8, 13 or 14 digits).</span>
+        <span class="hint">Keyboard scanner only, since its reads carry no barcode type. The default skips plain product numbers (8, 13 or 14 digits); remove the <code>13,14</code> part if your serials are all digits of that length, like Extreme's.</span>
       </div>
       <div class="field">
         <label for="num12">12-digit numbers with no letters</label>
@@ -401,6 +414,6 @@ code { font-family: var(--f-mono); font-size: 0.86em; background: var(--sunk); p
 
 <!-- Bump ?v= on every release so a cached old script is never paired with a new page. -->
 <script src="vendor/zxing-reader.js?v=3.1.6"></script>
-<script src="app.js?v=20261129b"></script>
+<script src="app.js?v=20261129c"></script>
 </body>
 </html>

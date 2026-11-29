@@ -66,6 +66,17 @@ Scans and trained layouts are stored in the browser's local storage on that devi
 
 Press **Download CSV** when you finish a batch. The page shows how many boxes haven't been downloaded yet, and warns before **Clear all** removes any of them.
 
+## Import files
+
+Under the log, **Import file for** downloads a file ready to import into a cloud management portal:
+
+| Portal | Columns | Notes |
+|---|---|---|
+| Aruba Central | `Serial_No`, `MAC_Address` | MAC as `11:22:33:44:AA:BB`. Boxes without a MAC are left out. |
+| ExtremeCloud IQ | `SerialNumber` | Only the required column, as the template asks for unused columns to be removed. |
+
+Each serial appears once and boxes without a serial are left out. The files include every box in the log, so clear the log between batches for different vendors.
+
 ## Files
 
 - `index.html`: the page (layout and styles)

@@ -115,7 +115,9 @@
       if (n === "sn") return { kind: "sn", val: v, v: v };
       return { kind: "ign", val: v, v: v, why: "12-digit number, likely a UPC" };
     }
-    if (ign && ign.test(v)) return { kind: "ign", val: v, v: v, why: "matches the ignore pattern" };
+    /* The ignore pattern is for keyboard reads, which carry no barcode type. From images, product barcodes are
+       recognised by type instead, so an all-digit serial in a Code 128 barcode (e.g. Extreme's 13 digits) is kept. */
+    if (ign && ign.test(v) && (!format || isRetail(format))) return { kind: "ign", val: v, v: v, why: "matches the ignore pattern" };
     return { kind: "sn", val: v, v: v };
   }
   function polyY(c) { return c.poly ? Math.min.apply(null, c.poly.map(function (p) { return p.y; })) : 0; }
@@ -905,17 +907,59 @@
       el.innerHTML = "<b>All " + total + " box" + (total === 1 ? "" : "es") + " downloaded.</b> They also stay in this browser until you clear the log.";
     }
   }
+  function saveFile(name, text, bom) {
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([(bom ? "\ufeff" : "") + text], { type: "text/csv;charset=utf-8" }));
+    a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
+  }
+  function stamp() { return isoLocal(Date.now()).replace(/[: ]/g, "-"); }
+  function markDownloaded() { S.rows.forEach(function (r) { if (!r.example) r.dl = true; }); persist(); render(); }
   function downloadCsv() {
     var t = build(","); if (!t) { toast("No scanned boxes yet"); return; }
     var n = realCount();
-    var a = document.createElement("a"); a.href = URL.createObjectURL(new Blob(["\ufeff" + t], { type: "text/csv;charset=utf-8" }));
-    a.download = "scan-station-" + isoLocal(Date.now()).replace(/[: ]/g, "-") + "-" + n + "-boxes.csv";
-    document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
-    S.rows.forEach(function (r) { if (!r.example) r.dl = true; });
-    persist(); render(); toast("Downloaded " + n + " box" + (n === 1 ? "" : "es"));
+    saveFile("scan-station-" + stamp() + "-" + n + "-boxes.csv", t, true);   /* BOM so Excel reads UTF-8 */
+    markDownloaded(); toast("Downloaded " + n + " box" + (n === 1 ? "" : "es"));
   }
-  if (topLevel) { $("dlCsv").hidden = false; $("dlCsv").addEventListener("click", downloadCsv); }
+
+  /* ---- import files for cloud management portals ----
+     Each serial appears once (the first scan wins). No BOM: import tools can read it as part of the first header. */
+  var IMPORTS = {
+    aruba: {
+      label: "Aruba Central", file: "aruba-central-import",
+      /* Serial_No and MAC_Address are the required columns; MAC as 11:22:33:44:AA:BB */
+      header: ["Serial_No", "MAC_Address"], needMac: true,
+      row: function (r) { return [r.sn, r.mac.toUpperCase().match(/.{2}/g).join(":")]; }
+    },
+    extreme: {
+      label: "ExtremeCloud IQ", file: "extremecloud-iq-import",
+      /* Only SerialNumber is required, and unused columns must be left out */
+      header: ["SerialNumber"], needMac: false,
+      row: function (r) { return [r.sn]; }
+    }
+  };
+  function downloadImport(kind) {
+    var f = IMPORTS[kind], seen = {}, rows = [], noSn = 0, noMac = 0, dup = 0;
+    realRows().forEach(function (r) {
+      if (!r.sn) { noSn++; return; }
+      if (f.needMac && !r.mac) { noMac++; return; }
+      var k = r.sn.toUpperCase(); if (seen[k]) { dup++; return; } seen[k] = 1;
+      rows.push(f.row(r));
+    });
+    if (!rows.length) { toast(realCount() ? "No boxes have what " + f.label + " needs" : "No scanned boxes yet"); return; }
+    var text = [f.header].concat(rows).map(function (cols) { return cols.map(csvCell).join(","); }).join("\r\n") + "\r\n";
+    saveFile(f.file + "-" + stamp() + "-" + rows.length + ".csv", text, false);
+    markDownloaded();
+    var skipped = [noSn ? noSn + " without a serial" : "", noMac ? noMac + " without a MAC" : "", dup ? dup + " repeated serial" + (dup > 1 ? "s" : "") : ""].filter(Boolean);
+    toast(f.label + " file: " + rows.length + " device" + (rows.length === 1 ? "" : "s") + (skipped.length ? ". Left out " + skipped.join(", ") + "." : ""));
+  }
+  if (topLevel) {
+    $("dlCsv").hidden = false; $("dlCsv").addEventListener("click", downloadCsv);
+    $("imports").hidden = false;
+    $("dlAruba").addEventListener("click", function () { downloadImport("aruba"); });
+    $("dlExtreme").addEventListener("click", function () { downloadImport("extreme"); });
+  }
   else { $("copyTsv").classList.add("primary"); }
   $("clearAll").addEventListener("click", function () {
     var b = $("clearAll"), n = notDownloaded();
