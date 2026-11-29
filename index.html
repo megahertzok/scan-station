@@ -5,7 +5,6 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#1C1C1C">
 <title>MAC &amp; Serial Scan Station</title>
-<meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&display=swap">
@@ -153,6 +152,10 @@ select, input[type=text] { font: inherit; font-size: 0.9rem; padding: 6px 10px; 
 /* Log */
 .stats { display: flex; gap: 16px; flex-wrap: wrap; font-size: 0.85rem; color: var(--muted); }
 .stats b { color: var(--ink); font-variant-numeric: tabular-nums; }
+.store { margin: 0; padding: 10px 14px; border-radius: var(--r); font-size: 0.86rem; background: var(--sunk); border-left: 4px solid var(--line); }
+.store.warn { background: var(--warn-soft); border-left-color: var(--warn-line); }
+.store.ok { background: var(--brand-soft); border-left-color: var(--brand); }
+.store.bad { background: var(--bad-soft); border-left-color: var(--bad); }
 .exports { display: flex; gap: 8px; flex-wrap: wrap; }
 .tablewrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; max-height: 640px; overflow-y: auto; }
 table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
@@ -285,12 +288,13 @@ code { font-family: var(--f-mono); font-size: 0.86em; background: var(--sunk); p
           <h2 id="logH">Scanned boxes</h2>
           <div class="stats" id="stats"></div>
         </div>
+        <p class="store" id="storeState" role="status"></p>
         <div class="exports">
-          <button id="copyTsv" class="primary" type="button">Copy for Excel</button>
+          <button id="dlCsv" class="primary" type="button" hidden>Download CSV</button>
+          <button id="copyTsv" type="button">Copy for Excel</button>
           <button id="copyCsv" type="button">Copy CSV</button>
           <button id="copyMacs" type="button">Copy MACs</button>
           <button id="copySns" type="button">Copy serials</button>
-          <button id="dlCsv" type="button" hidden>Download CSV</button>
           <button id="clearAll" class="danger" type="button">Clear all</button>
         </div>
         <div class="tablewrap">
@@ -325,6 +329,13 @@ code { font-family: var(--f-mono); font-size: 0.86em; background: var(--sunk); p
       <ul>
         <li>Needs the Scan Station helper (in the <code>helper</code> folder of the repository) running on the PC, and the scanner in "USB SNAPI with Imaging" mode. See the README.</li>
         <li>Connect, then hold the trigger to stream the scanner's view, or press Start live view to keep it streaming without holding the trigger. Boxes are read and saved the same way as with the camera.</li>
+      </ul>
+      <h3>Where your scans are kept</h3>
+      <ul>
+        <li>Scans and trained layouts are stored in this browser's local storage, on this device only. Nothing is sent to a server, and nobody else can see them.</li>
+        <li>They stay when you close the page or restart the device. They are erased if you clear browsing data or site data, and a private or incognito window forgets them when it closes.</li>
+        <li>Safari (including every browser on iPhone) may also erase a site's data if the site isn't opened for 7 days.</li>
+        <li>A phone and a PC keep separate logs. Press <b>Download CSV</b> when you finish a batch; the counter above the buttons shows how many boxes haven't been downloaded yet.</li>
       </ul>
       <h3>Keyboard scanner</h3>
       <ul>
@@ -388,7 +399,8 @@ code { font-family: var(--f-mono); font-size: 0.86em; background: var(--sunk); p
 </div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-<script src="vendor/zxing-reader.js"></script>
-<script src="app.js"></script>
+<!-- Bump ?v= on every release so a cached old script is never paired with a new page. -->
+<script src="vendor/zxing-reader.js?v=3.1.6"></script>
+<script src="app.js?v=20261129b"></script>
 </body>
 </html>

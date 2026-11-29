@@ -4,6 +4,15 @@
 (function () {
   "use strict";
   var $ = function (id) { return document.getElementById(id); };
+  /* Release version, taken from this script's own URL (index.html loads app.js?v=...). */
+  var VER = (function () { try { return new URL(document.currentScript.src).searchParams.get("v") || ""; } catch (e) { return ""; } })();
+  /* A cached page from another release would be missing elements this script needs. Reload once to get a matching pair. */
+  if (!$("source") || !$("storeState") || !$("liveResume")) {
+    var flag = "scan-station-reloaded";
+    try { if (!sessionStorage.getItem(flag)) { sessionStorage.setItem(flag, "1"); location.reload(); return; } } catch (e) {}
+    return;
+  }
+  try { sessionStorage.removeItem("scan-station-reloaded"); } catch (e) {}
   var STORE = "macsn-station-v1";
   var BURST_MS = 400;
 
@@ -30,7 +39,19 @@
       if (Array.isArray(saved.rows)) S.rows = saved.rows;
     }
   } catch (e) {}
-  function persist() { try { localStorage.setItem(STORE, JSON.stringify({ settings: S.settings, rows: S.rows })); } catch (e) {} }
+  /* Everything is kept in this browser's localStorage on this device: no server, nothing shared.
+     If the browser refuses to store (private window, storage full or blocked), say so loudly. */
+  function persist() {
+    try { localStorage.setItem(STORE, JSON.stringify({ settings: S.settings, rows: S.rows })); S.storageBroken = false; }
+    catch (e) { S.storageBroken = true; }
+  }
+  var askedPersist = false;
+  function askPersistentStorage() {
+    /* Ask the browser not to clear this site's storage on its own (it may still decline). */
+    if (askedPersist || !navigator.storage || !navigator.storage.persist) return;
+    askedPersist = true;
+    navigator.storage.persist().then(function (ok) { S.persisted = ok; renderStorage(); }, function () {});
+  }
 
   var topLevel = false; try { topLevel = window.top === window.self; } catch (e) {}
   var canLiveCamera = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia) && window.isSecureContext;
@@ -233,6 +254,7 @@
     S.codes.forEach(function (x) { if (x.used) x.used = "saved"; if (x.kind === "cand") { x.kind = "extra"; x.note = ""; } });
     S.justSaved = true; S.prompt = "";
     S.lastSaved = { mac: c.mac, sn: c.sn, model: c.model || "" };
+    askPersistentStorage();
     S.cur = { mac: null, sn: null, model: "" };
     persist();
   }
@@ -333,7 +355,7 @@
   function startWorker() {
     return new Promise(function (resolve, reject) {
       var w;
-      try { w = new Worker("decoder-worker.js"); } catch (e) { reject(e); return; }
+      try { w = new Worker("decoder-worker.js" + (VER ? "?v=" + VER : "")); } catch (e) { reject(e); return; }
       var t = setTimeout(function () { w.terminate(); reject(new Error("worker timeout")); }, 15000);
       w.onmessage = function (e) {
         var d = e.data, h = decoder.waiting[d.id]; if (!h) return;
@@ -586,7 +608,7 @@
   }
   function showCameraUnavailable(err) {
     var why = !window.isSecureContext ? "Live camera needs this page on HTTPS or localhost."
-      : !topLevel ? "The live camera is blocked inside the artifact viewer. Open the GitHub Pages copy instead."
+      : !topLevel ? "The live camera is blocked when this page is embedded in another page. Open it directly instead."
       : err && err.name === "NotAllowedError" ? "Camera permission was denied. Allow it in the browser's site settings, then press Start camera."
       : err && err.name === "NotFoundError" ? "No camera was found."
       : "The camera couldn't be opened" + (err && err.message ? ": " + err.message : ".");
@@ -617,7 +639,7 @@
     if (bridge.es) { disconnectBridge(); return; }
     var base = bridgeBase(); bridge.base = base;
     S.settings.bridgeUrl = $("bridgeUrl").value.trim(); persist();
-    if (!topLevel) { $("bridgeStatus").textContent = "The artifact viewer can't reach programs on this PC. Open the GitHub Pages copy."; return; }
+    if (!topLevel) { $("bridgeStatus").textContent = "An embedded copy of this page can't reach programs on this PC. Open the page directly."; return; }
     try { bridge.es = new EventSource(base + "/events"); } catch (e) { $("bridgeStatus").textContent = "Bad address"; return; }
     $("bridgeStatus").textContent = "Connecting…"; $("bridgeConnect").textContent = "Disconnect"; $("bridgeConnect").classList.remove("primary");
     bridge.es.onopen = function () { $("bridgeLive").hidden = false; resumeLive(); };
@@ -749,6 +771,7 @@
     var real = S.rows.filter(function (r) { return !r.example; });
     var dups = real.filter(function (r) { return r.dupMac || r.dupSn; }).length;
     $("stats").innerHTML = real.length ? "<span><b>" + real.length + "</b> boxes</span>" + (dups ? "<span><b>" + dups + "</b> duplicates</span>" : "") : "<span>Showing example rows</span>";
+    renderStorage();
     $("barCount").innerHTML = real.length ? "<b>" + real.length + "</b> box" + (real.length === 1 ? "" : "es") + " logged" : "";
     var total = S.rows.length;
     $("rows").innerHTML = S.rows.map(function (r, i) {
@@ -864,19 +887,44 @@
   $("copyCsv").addEventListener("click", function () { copy(build(","), "Copied as CSV"); });
   $("copyMacs").addEventListener("click", function () { var r = realRows().filter(function (x) { return x.mac; }); copy(r.length ? r.map(function (x) { return fmtMac(x.mac); }).join("\n") : null, "Copied " + r.length + " MACs"); });
   $("copySns").addEventListener("click", function () { var r = realRows().filter(function (x) { return x.sn; }); copy(r.length ? r.map(function (x) { return x.sn; }).join("\n") : null, "Copied " + r.length + " serials"); });
-  if (topLevel) {
-    $("dlCsv").hidden = false;
-    $("dlCsv").addEventListener("click", function () {
-      var t = build(","); if (!t) { toast("No scanned boxes yet"); return; }
-      var a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([t], { type: "text/csv" }));
-      a.download = "mac-serial-" + isoLocal(Date.now()).replace(/[: ]/g, "-") + ".csv"; a.click();
-      setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
-    });
+  /* ---- local storage status: how many boxes exist only in this browser ---- */
+  function notDownloaded() { return S.rows.filter(function (r) { return !r.example && !r.dl; }).length; }
+  function renderStorage() {
+    var n = notDownloaded(), total = realCount(), el = $("storeState");
+    if (S.storageBroken) {
+      el.className = "store bad";
+      el.innerHTML = "<b>This browser isn't saving scans</b> (private window, or storage blocked or full). They will be lost when the page closes. Download now and after every few boxes.";
+    } else if (!total) {
+      el.className = "store";
+      el.innerHTML = "Scans are saved <b>only in this browser on this device</b>. Download a CSV when you finish a batch.";
+    } else if (n) {
+      el.className = "store warn";
+      el.innerHTML = "<b>" + n + " box" + (n === 1 ? "" : "es") + " not downloaded yet.</b> Scans are saved only in this browser on this device and are lost if browsing data is cleared.";
+    } else {
+      el.className = "store ok";
+      el.innerHTML = "<b>All " + total + " box" + (total === 1 ? "" : "es") + " downloaded.</b> They also stay in this browser until you clear the log.";
+    }
   }
+  function downloadCsv() {
+    var t = build(","); if (!t) { toast("No scanned boxes yet"); return; }
+    var n = realCount();
+    var a = document.createElement("a"); a.href = URL.createObjectURL(new Blob(["\ufeff" + t], { type: "text/csv;charset=utf-8" }));
+    a.download = "scan-station-" + isoLocal(Date.now()).replace(/[: ]/g, "-") + "-" + n + "-boxes.csv";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
+    S.rows.forEach(function (r) { if (!r.example) r.dl = true; });
+    persist(); render(); toast("Downloaded " + n + " box" + (n === 1 ? "" : "es"));
+  }
+  if (topLevel) { $("dlCsv").hidden = false; $("dlCsv").addEventListener("click", downloadCsv); }
+  else { $("copyTsv").classList.add("primary"); }
   $("clearAll").addEventListener("click", function () {
-    var b = $("clearAll");
+    var b = $("clearAll"), n = notDownloaded();
     if (b.dataset.armed) { S.rows = []; persist(); render(); delete b.dataset.armed; b.textContent = "Clear all"; toast("Log cleared"); }
-    else { b.dataset.armed = "1"; b.textContent = "Click again to clear " + realRows().length + " rows"; setTimeout(function () { delete b.dataset.armed; b.textContent = "Clear all"; }, 3000); }
+    else {
+      b.dataset.armed = "1";
+      b.textContent = n ? "Clear anyway? " + n + " not downloaded" : "Click again to clear " + realRows().length + " rows";
+      setTimeout(function () { delete b.dataset.armed; b.textContent = "Clear all"; }, 4000);
+    }
   });
 
   /* ---------------- settings ---------------- */
@@ -903,6 +951,7 @@
     if (!b.dataset.armed) { b.dataset.armed = "1"; b.textContent = "Confirm"; setTimeout(function () { if (b.isConnected) { delete b.dataset.armed; b.textContent = "Forget"; } }, 3000); return; }
     S.settings.layouts = layouts().filter(function (L) { return L.id !== b.dataset.forget; }); persist(); renderLayouts(); toast("Layout forgotten");
   });
+  persist();   /* also tells us straight away whether this browser will keep anything */
   renderLayouts();
   render();
   var hashSrc = location.hash.slice(1);

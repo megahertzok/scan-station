@@ -60,7 +60,11 @@ Then move from box to box:
 - Use **Zoom** (on phones that offer it) instead of holding the phone very close, and **Light** in dim spots.
 - Tick **Pause after each box** if you'd rather check each read before moving on.
 
-Each browser keeps its own log. Use **Copy for Excel** to move the data out.
+### Where scans are kept
+
+Scans and trained layouts are stored in the browser's local storage on that device only. There is no server and nothing is shared. They survive closing the page, but are erased when browsing or site data is cleared, a private window forgets them when it closes, and Safari (every browser on iPhone) may erase them if the page isn't opened for 7 days. Each device keeps its own log.
+
+Press **Download CSV** when you finish a batch. The page shows how many boxes haven't been downloaded yet, and warns before **Clear all** removes any of them.
 
 ## Files
 
