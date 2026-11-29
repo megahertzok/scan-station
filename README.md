@@ -25,13 +25,15 @@ Barcodes are decoded in the browser by [zxing-wasm](https://github.com/Sec-ant/z
 
 Close the helper window to stop it.
 
+You can also run the helper on its own (just `helper\ScanStationHelper.ps1` and `Start-ScanStation.cmd`, without the rest of the folder). It then opens the GitHub Pages copy, which connects to the helper at `http://localhost:8737`. Chrome or Edge may ask to allow access to devices on your local network: allow it.
+
 ### Helper options
 
 ```
 powershell -ExecutionPolicy Bypass -File helper\ScanStationHelper.ps1 -Port 8737 -NoBrowser
 ```
 
-`-AllowOrigin https://scan.example.com` lets a copy of the page hosted at that address talk to the helper. By default only the page served by the helper itself can.
+`-AllowOrigin https://scan.example.com` sets which hosted copy of the page may talk to the helper. The default is `https://megahertzok.github.io`. Pages on `localhost`, including the one the helper serves, are always allowed; other websites are refused. The helper only serves the page's own files (`index.html`, `app.js`, `decoder-worker.js`, `vendor/`).
 
 ### If something goes wrong
 

@@ -16,10 +16,13 @@
   Run
     Double-click Start-ScanStation.cmd, or:  powershell -ExecutionPolicy Bypass -File ScanStationHelper.ps1
     Options:  -Port 8737   -AllowOrigin https://your-hosted-copy.example.com   -NoBrowser
+
+    If this script sits in the scan-station folder (helper\ScanStationHelper.ps1), it also serves the page at
+    http://localhost:8737/. On its own it works with the GitHub Pages copy at https://megahertzok.github.io/scan-station/
 #>
 param(
   [int]$Port = 8737,
-  [string]$AllowOrigin = "",
+  [string]$AllowOrigin = "https://megahertzok.github.io",
   [switch]$NoBrowser
 )
 $ErrorActionPreference = "Stop"
@@ -39,19 +42,36 @@ if (-not (Test-Path $dll)) {
   }
 }
 Write-Host "Using $dll"
-[void][Reflection.Assembly]::LoadFrom($dll)
+$asm = [Reflection.Assembly]::LoadFrom($dll)
+
+# Zebra's interop assembly names its namespace and COM class differently between SDK versions,
+# so look them up instead of assuming the names used in Zebra's sample projects.
+try { $types = $asm.GetTypes() } catch [Reflection.ReflectionTypeLoadException] { $types = $_.Exception.Types | Where-Object { $_ } }
+$coreType = $types | Where-Object { $_.IsClass -and $_.Name -eq "CCoreScannerClass" } | Select-Object -First 1
+if (-not $coreType) { $coreType = $types | Where-Object { $_.Name -eq "CCoreScanner" } | Select-Object -First 1 }
+if (-not $coreType) { $coreType = $types | Where-Object { $_.IsClass -and $_.Name -like "*CoreScanner*" -and $_.GetEvent("ImageEvent") } | Select-Object -First 1 }
+if (-not $coreType) {
+  Write-Host "Couldn't find the CoreScanner class in $dll. Types it contains:" -ForegroundColor Red
+  $types | Where-Object { $_.IsPublic } | ForEach-Object { Write-Host ("  " + $_.FullName) }
+  Read-Host "Press Enter to close"
+  exit 1
+}
+Write-Host ("CoreScanner class: " + $coreType.FullName)
 
 # Windows PowerShell compiles this with the C# 5 compiler: no string interpolation, no ?. operator.
 $source = @'
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using System.Linq.Expressions;
+using System.Reflection;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
-using CoreScanner;
+using __CS_NS__;
 
 namespace ScanStation
 {
@@ -63,7 +83,7 @@ namespace ScanStation
         const int OPC_CAPTURE_IMAGE = 3000;     // put the scanner in picture mode
         const int EVT_BARCODE = 1, EVT_IMAGE = 2;
 
-        static CCoreScanner cs;
+        static __CS_TYPE__ cs;
         static volatile int scannerId = -1;
         static string scannerModel = "";
         static string status = "Starting";
@@ -81,7 +101,7 @@ namespace ScanStation
 
         public static void Start(int port, string root, string origin)
         {
-            webRoot = Path.GetFullPath(root).TrimEnd('\\') + "\\";
+            webRoot = string.IsNullOrEmpty(root) ? null : Path.GetFullPath(root).TrimEnd('\\') + "\\";
             allowOrigin = origin ?? "";
             running = true;
             Thread st = new Thread(ScannerThread);
@@ -107,13 +127,13 @@ namespace ScanStation
         {
             try
             {
-                cs = new CCoreScanner();
+                cs = new __CS_TYPE__();
                 short[] types = new short[] { 1 };   // all scanner types
                 int st;
                 cs.Open(0, types, 1, out st);
                 if (st != 0) { SetStatus("The CoreScanner driver didn't start (error " + st + "). Reinstall the Zebra CoreScanner driver."); return; }
-                cs.ImageEvent += OnImage;
-                cs.BarcodeEvent += OnBarcode;
+                Hook(cs, "ImageEvent", OnImage);
+                Hook(cs, "BarcodeEvent", OnBarcode);
                 string inXml = "<inArgs><cmdArgs><arg-int>2</arg-int><arg-int>" + EVT_BARCODE + "," + EVT_IMAGE + "</arg-int></cmdArgs></inArgs>";
                 string outXml;
                 cs.ExecCommand(OPC_REGISTER_FOR_EVENTS, ref inXml, out outXml, out st);
@@ -128,6 +148,23 @@ namespace ScanStation
             {
                 SetStatus("Couldn't open the CoreScanner driver: " + e.Message);
             }
+        }
+
+        /* Attach a handler to a COM event without depending on the exact parameter types,
+           which differ between versions of Zebra's interop assembly. The handler gets the arguments as object[]. */
+        static void Hook(object target, string name, Action<object[]> handler)
+        {
+            Type t = typeof(__CS_TYPE__);
+            EventInfo ei = t.GetEvent(name);
+            if (ei == null) foreach (Type i in t.GetInterfaces()) { ei = i.GetEvent(name); if (ei != null) break; }
+            if (ei == null) { Log("This CoreScanner version has no " + name + " event."); return; }
+            Type dt = ei.EventHandlerType;
+            ParameterInfo[] ps = dt.GetMethod("Invoke").GetParameters();
+            ParameterExpression[] pars = ps.Select(p => Expression.Parameter(p.ParameterType, p.Name)).ToArray();
+            Expression args = Expression.NewArrayInit(typeof(object), pars.Select(p => (Expression)Expression.Convert(p, typeof(object))));
+            LambdaExpression lambda = Expression.Lambda(dt, Expression.Invoke(Expression.Constant(handler), args), pars);
+            ei.AddEventHandler(target, lambda.Compile());
+            Log("Listening for " + name + " (" + string.Join(", ", ps.Select(p => p.ParameterType.Name).ToArray()) + ")");
         }
 
         static string Rx(string s, string pattern, string fallback)
@@ -193,10 +230,14 @@ namespace ScanStation
             return st == 0;
         }
 
-        static void OnImage(short eventType, int size, short imageFormat, ref object sfImageData, ref string pScannerData)
+        // ImageEvent(eventType, size, imageFormat, imageData, scannerData)
+        static void OnImage(object[] args)
         {
             try
             {
+                int eventType = Convert.ToInt32(args[0]);
+                int imageFormat = args.Length > 2 ? Convert.ToInt32(args[2]) : 1;
+                object sfImageData = args.Length > 3 ? args[3] : null;
                 if (eventType != 1) return;     // 1 = image complete
                 byte[] bytes = sfImageData as byte[];
                 if (bytes == null)
@@ -217,10 +258,12 @@ namespace ScanStation
             ThreadPool.QueueUserWorkItem(delegate { Thread.Sleep(300); try { EnterPictureMode(); } catch { } });
         }
 
-        static void OnBarcode(short eventType, ref string scanData)
+        // BarcodeEvent(eventType, scanDataXml)
+        static void OnBarcode(object[] args)
         {
             try
             {
+                string scanData = Convert.ToString(args[args.Length - 1]);
                 string label = Rx(scanData, "<datalabel>([^<]*)</datalabel>", "");
                 StringBuilder sb = new StringBuilder();
                 foreach (string part in label.Split(new char[] { ' ' }, StringSplitOptions.RemoveEmptyEntries))
@@ -316,6 +359,8 @@ namespace ScanStation
             s.Write(h, 0, h.Length); s.Write(body, 0, body.Length); s.Flush();
         }
 
+        static readonly string[] PageFiles = { "index.html", "app.js", "decoder-worker.js", "vendor/zxing-reader.js", "vendor/zxing_reader.wasm" };
+
         static readonly Dictionary<string, string> Mime = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) {
             { ".html", "text/html; charset=utf-8" }, { ".js", "text/javascript; charset=utf-8" }, { ".css", "text/css; charset=utf-8" },
             { ".wasm", "application/wasm" }, { ".png", "image/png" }, { ".jpg", "image/jpeg" }, { ".svg", "image/svg+xml" },
@@ -372,11 +417,12 @@ namespace ScanStation
                     return;
                 }
 
-                // static files (the web page)
-                string rel = path == "/" ? "index.html" : path.TrimStart('/').Replace('/', '\\');
-                string full = Path.GetFullPath(Path.Combine(webRoot, rel));
-                if (!full.StartsWith(webRoot, StringComparison.OrdinalIgnoreCase) || !File.Exists(full) || full.IndexOf("\\helper\\", StringComparison.OrdinalIgnoreCase) >= 0)
+                // static files: only the page's own files, and only when the helper sits in the scan-station folder
+                string rel = path == "/" ? "index.html" : path.TrimStart('/');
+                if (webRoot == null || Array.IndexOf(PageFiles, rel) < 0)
                 { Send(s, "404 Not Found", "text/plain", Encoding.UTF8.GetBytes("Not found"), ""); return; }
+                string full = Path.Combine(webRoot, rel.Replace('/', '\\'));
+                if (!File.Exists(full)) { Send(s, "404 Not Found", "text/plain", Encoding.UTF8.GetBytes("Not found"), ""); return; }
                 byte[] body = File.ReadAllBytes(full);
                 string ext = Path.GetExtension(full);
                 if (ext.Equals(".html", StringComparison.OrdinalIgnoreCase) && !Encoding.UTF8.GetString(body, 0, Math.Min(body.Length, 64)).TrimStart().StartsWith("<!doctype", StringComparison.OrdinalIgnoreCase))
@@ -394,10 +440,22 @@ namespace ScanStation
 }
 '@
 
-Add-Type -TypeDefinition $source -ReferencedAssemblies @($dll, "System.Xml") -Language CSharp
+if ($coreType.Namespace) { $source = $source.Replace("__CS_NS__", $coreType.Namespace) } else { $source = $source.Replace("using __CS_NS__;", "") }
+$source = $source.Replace("__CS_TYPE__", $coreType.Name)
+Add-Type -TypeDefinition $source -ReferencedAssemblies @($asm.Location, "System.Xml", "System.Core") -Language CSharp
 
-$webRoot = Split-Path -Parent $PSScriptRoot
+# Serve the page too, but only if this script is inside the scan-station folder next to index.html and app.js.
+$webRoot = $null
+foreach ($dir in @((Split-Path -Parent $PSScriptRoot), $PSScriptRoot)) {
+  if ((Test-Path (Join-Path $dir "index.html")) -and (Test-Path (Join-Path $dir "app.js")) -and (Test-Path (Join-Path $dir "decoder-worker.js"))) { $webRoot = $dir; break }
+}
 [ScanStation.Server]::Start($Port, $webRoot, $AllowOrigin)
-if (-not $NoBrowser) { Start-Process "http://localhost:$Port/#imager" }
+if ($webRoot) { $pageUrl = "http://localhost:$Port/#imager" }
+else {
+  $pageUrl = "https://megahertzok.github.io/scan-station/#imager"
+  Write-Host "The page files aren't next to this script, so use the online copy: $pageUrl"
+  Write-Host "In its DS3678 imager tab, leave the address blank (or http://localhost:$Port) and press Connect."
+}
+if (-not $NoBrowser) { Start-Process $pageUrl }
 try { while ($true) { Start-Sleep -Seconds 1 } }
 finally { [ScanStation.Server]::Stop() }
