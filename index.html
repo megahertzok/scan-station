@@ -95,6 +95,8 @@ select, input[type=text] { font: inherit; font-size: 0.9rem; padding: 6px 10px; 
 .poly { fill: rgba(255,255,255,.06); stroke-width: 3; vector-effect: non-scaling-stroke; cursor: pointer; stroke: #8A8A8A; }
 .poly.mac { stroke: #00C8FF; fill: rgba(0,200,255,.16); }
 .poly.sn { stroke: #01A982; fill: rgba(1,169,130,.2); }
+.poly.ble { stroke: #00C8FF; fill: rgba(0,200,255,.06); stroke-dasharray: 3 4; }
+.poly.macq { stroke: #FFAA15; fill: rgba(255,170,21,.16); stroke-dasharray: 8 5; }
 .poly.model { stroke: #A87BFF; fill: rgba(168,123,255,.18); }
 .poly.cand { stroke: #FFAA15; fill: rgba(255,170,21,.16); stroke-dasharray: 8 5; }
 .poly.sel { stroke-width: 5; fill: rgba(255,255,255,.22); }
@@ -117,6 +119,7 @@ select, input[type=text] { font: inherit; font-size: 0.9rem; padding: 6px 10px; 
 .slot { border: 2px dashed var(--line); border-radius: 8px; padding: 10px 14px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .slot.filled { border-style: solid; border-color: var(--mac); background: var(--mac-soft); }
 .slot.sn.filled { border-color: var(--brand); background: var(--brand-soft); }
+.slot.ble.filled { border-color: var(--mac); border-style: dashed; background: transparent; }
 .slot.model.filled { border-color: var(--model); background: var(--model-soft); }
 .slot-label { display: flex; justify-content: space-between; gap: 8px; font-size: 0.74rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
 .slot-value { font-family: var(--f-mono); font-size: 1.2rem; font-weight: 600; overflow-wrap: anywhere; min-height: 1.8rem; }
@@ -136,6 +139,8 @@ select, input[type=text] { font: inherit; font-size: 0.9rem; padding: 6px 10px; 
 .chip { font-size: 0.7rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; padding: 2px 8px; border-radius: 999px; white-space: nowrap; border: 1px solid transparent; }
 .chip.mac { background: var(--mac-soft); color: var(--mac); border-color: var(--mac); }
 .chip.sn { background: var(--brand-soft); color: var(--brand-ink); border-color: var(--brand); }
+.chip.ble { background: transparent; color: var(--mac); border-color: var(--mac); border-style: dashed; }
+.chip.macq { background: var(--warn-soft); color: var(--warn); border-color: var(--warn-line); }
 .chip.model { background: var(--model-soft); color: var(--model); border-color: var(--model); }
 .chip.ign, .chip.extra, .chip.ex { background: var(--sunk); color: var(--muted); border-color: var(--line); }
 .chip.unk, .chip.dup, .chip.cand { background: var(--warn-soft); color: var(--warn); border-color: var(--warn-line); }
@@ -169,6 +174,7 @@ tr.new td { animation: rowin .8s ease-out; }
 @keyframes rowin { from { background: var(--brand-soft); } }
 td.copy { cursor: copy; font-family: var(--f-mono); font-variant-numeric: tabular-nums; }
 td.copy:hover { text-decoration: underline; text-decoration-color: var(--brand); }
+td.ble { color: var(--muted); }
 td.model { color: var(--model); font-family: var(--f-body); font-weight: 500; }
 td.num { color: var(--muted); font-variant-numeric: tabular-nums; }
 td.acts { text-align: right; }
@@ -272,6 +278,11 @@ code { font-family: var(--f-mono); font-size: 0.86em; background: var(--sunk); p
             <div class="slot-value empty" id="snVal">Not found yet</div>
             <div class="slot-meta" id="snMeta"></div>
           </div>
+          <div class="slot ble" id="slotBle">
+            <div class="slot-label"><span>BLE MAC</span><span id="bleState">if on label</span></div>
+            <div class="slot-value empty" id="bleVal">None</div>
+            <div class="slot-meta">Kept for reference, not uploaded</div>
+          </div>
           <div class="slot model" id="slotModel">
             <div class="slot-label"><span>Model / SKU</span><span id="modelState">optional</span></div>
             <div class="slot-value empty" id="modelVal">Not found yet</div>
@@ -306,7 +317,7 @@ code { font-family: var(--f-mono); font-size: 0.86em; background: var(--sunk); p
         </div>
         <div class="tablewrap">
           <table>
-            <thead><tr><th>#</th><th>MAC</th><th>Serial</th><th>Model</th><th>Time</th><th></th><th></th></tr></thead>
+            <thead><tr><th>#</th><th>MAC</th><th>Serial</th><th>Model</th><th>BLE MAC</th><th>Time</th><th></th><th></th></tr></thead>
             <tbody id="rows"></tbody>
           </table>
         </div>
@@ -329,6 +340,7 @@ code { font-family: var(--f-mono); font-size: 0.86em; background: var(--sunk); p
       <h3>Teaching a new label layout</h3>
       <ul>
         <li>The first box of a layout freezes with possible serials outlined in dashed yellow. Tap the serial.</li>
+        <li>If the label has two MAC addresses (a device label with a BLE MAC, for example), you're asked to tap the main MAC first. The other is logged in the BLE MAC column, for reference only: it isn't in the Aruba Central or ExtremeCloud IQ import files.</li>
         <li>Then tap the model or SKU barcode, or press Skip if the label has none. Both are remembered by where they sit relative to the MAC barcode, at any distance or angle.</li>
         <li>Layouts are listed under Matching rules. Give a layout a model name there to log boxes that have no model barcode. Forget a layout to teach it again.</li>
       </ul>
@@ -414,6 +426,6 @@ code { font-family: var(--f-mono); font-size: 0.86em; background: var(--sunk); p
 
 <!-- Bump ?v= on every release so a cached old script is never paired with a new page. -->
 <script src="vendor/zxing-reader.js?v=3.1.6"></script>
-<script src="app.js?v=20261129c"></script>
+<script src="app.js?v=20261130a"></script>
 </body>
 </html>

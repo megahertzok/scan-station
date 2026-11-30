@@ -55,6 +55,7 @@ Then move from box to box:
 - A box already in the log is skipped, so leaving it in view doesn't log it twice.
 - The first box of a new label layout pauses once: tap the serial's outline, then the model / SKU barcode (or **Skip**). The page remembers the serial's length, barcode type and **where it and the model sit relative to the MAC barcode**, so country of origin, quantities and the like are ignored on later boxes even when they're read first. It works at any distance or angle, and upside down.
 - Layouts without a model barcode can be given a model name under Matching rules; it fills the Model column for those boxes.
+- Labels with two MAC addresses (device labels with a BLE MAC) ask once which is the main MAC. The other goes in the **BLE MAC** column, for reference only: it is not included in the import files.
 - Until a layout is trained the page never guesses a serial. Codes shorter than 5 characters are never taken as serials.
 - Trained layouts are listed under **Matching rules**. Forget one there if it was taught wrong.
 - Use **Zoom** (on phones that offer it) instead of holding the phone very close, and **Light** in dim spots.

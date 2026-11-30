@@ -30,7 +30,7 @@
   ];
   var S = {
     settings: Object.assign({}, defaults), rows: examples.slice(),
-    cur: { mac: null, sn: null, model: "" }, codes: [], prompt: "", sel: null, image: null, justSaved: false
+    cur: { mac: null, sn: null, model: "", ble: "" }, codes: [], prompt: "", sel: null, image: null, justSaved: false
   };
   try {
     var saved = JSON.parse(localStorage.getItem(STORE) || "null");
@@ -146,25 +146,35 @@
     return { ok: d <= POS_TOL && sizeOk, d: d };
   }
   /* Pick the serial among the non-MAC codes using the trained layouts. Never guesses on an untrained label. */
-  function resolveSerial(mac, sns, aimed) {
-    if (!sns.length) return {};
+  /* Pick the serial among the non-MAC codes using the trained layouts. Never guesses on an untrained label.
+     `mac` is the MAC being tried as the main one; `others` are any other MACs on the label. A layout taught with
+     a BLE MAC also says where that second MAC sits, which tells the two apart even with the label upside down. */
+  function resolveSerial(mac, sns, aimed, others) {
+    others = others || [];
     var best = null;
-    layouts().forEach(function (L) {
+    if (sns.length) layouts().forEach(function (L) {
       var re = safeRe(L.re); if (!re) return;
+      var ble = null, bleD = 0;
+      if (L.mac2 && L.mac2.pos && others.length) {
+        others.forEach(function (o) { var f = posFits({ pos: L.mac2.pos }, mac, o); if (f.ok && (!ble || f.d < bleD)) { ble = o; bleD = f.d; } });
+        if (!ble) return;   /* the other MAC isn't where this layout's BLE MAC sits */
+      }
       sns.forEach(function (c) {
         if (!re.test(c.v)) return;
         if (L.fmt && c.format && L.fmt !== c.format) return;
         var f = posFits(L, mac, c); if (!f.ok) return;
-        if (!best || f.d < best.d) best = { c: c, L: L, d: f.d };
+        var score = f.d + bleD + (!L.mac2 && others.length ? 0.5 : 0);
+        if (!best || score < best.score) best = { c: c, L: L, ble: ble, score: score };
       });
     });
-    if (best) return { sn: best.c, layout: best.L };
+    if (best) return { sn: best.c, layout: best.L, ble: best.ble, score: best.score };
+    if (!sns.length) return {};
     var manual = safeRe(S.settings.snPat);
     if (manual) { var m = sns.filter(function (c) { return manual.test(c.v); }); if (m.length) return { sn: m[0] }; }
     if (aimed) return { sn: sns[0] };   /* keyboard scanner: the person aimed at this one code */
     /* A MAC from a product we've trained: the serial just wasn't read in this frame. Wait instead of asking. */
     var oui = mac ? mac.val.slice(0, 6) : "";
-    if (oui && layouts().some(function (L) { return (L.ouis || []).indexOf(oui) >= 0; })) return { waiting: true };
+    if (oui && layouts().some(function (L) { return (L.ouis || []).indexOf(oui) >= 0 || (L.bleOuis || []).indexOf(oui) >= 0; })) return { waiting: true };
     return { ask: true };
   }
   /* Sort a list of reads without changing anything. Used by the live camera to decide whether a frame is good. */
@@ -181,12 +191,23 @@
     out.forEach(function (c) { if (c.kind === "sn" && c.v.length < MIN_SN) { c.kind = "ign"; c.note = "too short to be a serial"; } });
     out.forEach(function (c) { if (c.kind === "mac") macs.push(c); });
     var distinctMacs = macs.filter(function (m, i) { return macs.findIndex(function (x) { return x.val === m.val; }) === i; });
-    var mac = distinctMacs[0] || null;
     var sns = out.filter(function (c) { return c.kind === "sn"; });
-    var r = resolveSerial(mac, sns, !!opts.aimed && out.length === 1);
+    var aimed = !!opts.aimed && out.length === 1;
+    /* Try each MAC as the main one; keep the reading a trained layout explains best. */
+    var pick = null, waiting = false;
+    (distinctMacs.length ? distinctMacs : [null]).forEach(function (m) {
+      var r = resolveSerial(m, sns, aimed, distinctMacs.filter(function (x) { return x !== m; }));
+      if (r.waiting) waiting = true;
+      if (!pick || (r.layout && (!pick.r.layout || r.score < pick.r.score))) pick = { m: m, r: r };
+    });
+    var mac = pick.m, r = pick.r;
+    var untrained = !r.layout && !r.sn && !waiting && sns.length > 0;
+    var macAsk = untrained && distinctMacs.length > 1;          /* two MACs, layout unknown: ask which is the main one */
     var model = resolveModel(r.layout, mac, out, r.sn);
     return { codes: out, macs: distinctMacs, sns: sns, mac: mac, sn: r.sn || null, layout: r.layout || null,
-             model: model, modelExpected: !!(r.layout && r.layout.sku), ambiguous: !!r.ask, waiting: !!r.waiting };
+             ble: r.ble || null, bleExpected: !!(r.layout && r.layout.mac2),
+             model: model, modelExpected: !!(r.layout && r.layout.sku),
+             ambiguous: untrained && !macAsk, macAsk: macAsk, waiting: waiting && !r.sn };
   }
   /* The model / SKU barcode is found the same way as the serial: by where the trained layout puts it. */
   function resolveModel(L, mac, codes, sn) {
@@ -208,21 +229,32 @@
     var keepBox = opts.keepBox;
     S.quiet = !!opts.quiet;   /* live view shows its own green "Saved" bar */
     var a = analyze(items, { aimed: keepBox });          /* keyboard picklist: one code per pull, keep the other slot */
-    if (!keepBox) S.cur = { mac: null, sn: null, model: "" };
+    if (!keepBox) S.cur = { mac: null, sn: null, model: "", ble: "" };
     S.prompt = ""; S.teach = null; S.justSaved = false; S.sel = null;
     a.codes.forEach(function (c) { c.id = ++codeSeq; c.used = false; });
-    a.macs.slice(1).forEach(function (m) { m.kind = "extra"; m.note = "second MAC on the label; using the first one"; });
-    a.codes.forEach(function (c) { if (c.kind === "mac" && a.macs.indexOf(c) < 0 && c !== a.mac) { c.kind = "extra"; c.note = "same MAC repeated"; } });
+    a.codes.forEach(function (c) {
+      if (c.kind !== "mac" || c === a.mac) return;
+      if (a.macAsk && a.macs.indexOf(c) >= 0) { c.kind = "macq"; c.note = "could be the main MAC"; }
+      else if (c === a.ble) { c.kind = "ble"; c.note = "BLE MAC: kept, not uploaded"; }
+      else if ((a.mac && c.val === a.mac.val) || (a.ble && c.val === a.ble.val)) { c.kind = "extra"; c.note = "same MAC repeated"; }
+      else { c.kind = "extra"; c.note = "another MAC on the label"; }
+    });
+    if (a.macAsk && a.mac) { a.mac.kind = "macq"; a.mac.note = "could be the main MAC"; }
     if (a.sn) a.sns.forEach(function (s) { if (s !== a.sn) { s.kind = "ign"; s.note = a.layout ? "not where the trained layout puts the serial" : "not the serial"; } });
     else if (!a.ambiguous) a.sns.forEach(function (s) { s.kind = "ign"; s.note = "doesn't match a trained layout"; });
+    if (a.ambiguous || a.macAsk) a.sns.forEach(function (s) { s.kind = "cand"; s.note = "could be the serial"; });
     if (a.ambiguous) {
-      a.sns.forEach(function (s) { s.kind = "cand"; s.note = "could be the serial"; });
+      S.teach = { stage: "sn", main: a.mac, ble: null };
       S.prompt = "New label layout. Tap the serial number's outline on the picture (or press \u201cThis is the serial\u201d below). You only do this once per layout.";
     }
+    if (a.macAsk) {
+      S.teach = { stage: "mac" };
+      S.prompt = "New label layout with more than one MAC address. Tap the main MAC, the one to upload. The other is kept as the BLE MAC.";
+    }
     if (a.model) { a.model.kind = "model"; a.model.note = "model / SKU"; }
-    if (!keepBox) S.cur.model = a.model ? a.model.v : (a.layout && a.layout.name) || "";
+    if (!keepBox) { S.cur.model = a.model ? a.model.v : (a.layout && a.layout.name) || ""; S.cur.ble = a.ble ? a.ble.val : ""; }
     S.codes = keepBox ? a.codes.concat(S.codes.filter(function (c) { return c.used; })).slice(0, 12) : a.codes;
-    if (a.mac) assign("mac", a.mac.val, a.mac);
+    if (a.mac && !a.macAsk) assign("mac", a.mac.val, a.mac);
     if (a.sn) assign("sn", a.sn.val, a.sn);
     if (S.prompt) beep("err");
     else if (!keepBox && !S.justSaved) {
@@ -249,19 +281,19 @@
       beep("dup"); toast("Already logged: " + (dupMac ? fmtMac(c.mac) : c.sn) + ". Not added.");
     } else {
       S.rows = real;
-      S.rows.unshift({ id: "r" + Date.now() + Math.random().toString(36).slice(2, 6), mac: c.mac, sn: c.sn, model: c.model || "", t: Date.now(), dupMac: dupMac, dupSn: dupSn, fresh: true });
+      S.rows.unshift({ id: "r" + Date.now() + Math.random().toString(36).slice(2, 6), mac: c.mac, sn: c.sn, model: c.model || "", ble: c.ble || "", t: Date.now(), dupMac: dupMac, dupSn: dupSn, fresh: true });
       if (dupMac || dupSn) { beep("dup"); toast("Saved, but this " + (dupMac ? "MAC" : "serial") + " was already logged"); }
       else { beep("ok"); if (!S.quiet) toast("Saved " + fmtMac(c.mac || "") + (c.mac && c.sn ? "  /  " : "") + (c.sn || "")); }
     }
     S.codes.forEach(function (x) { if (x.used) x.used = "saved"; if (x.kind === "cand") { x.kind = "extra"; x.note = ""; } });
     S.justSaved = true; S.prompt = "";
-    S.lastSaved = { mac: c.mac, sn: c.sn, model: c.model || "" };
+    S.lastSaved = { mac: c.mac, sn: c.sn, model: c.model || "", ble: c.ble || "" };
     askPersistentStorage();
-    S.cur = { mac: null, sn: null, model: "" };
+    S.cur = { mac: null, sn: null, model: "", ble: "" };
     persist();
   }
   function resetBox() {
-    S.cur = { mac: null, sn: null, model: "" }; S.prompt = ""; S.teach = null;
+    S.cur = { mac: null, sn: null, model: "", ble: "" }; S.prompt = ""; S.teach = null;
     S.codes.forEach(function (c) { if (c.used === "mac" || c.used === "sn") c.used = false; if (c.kind === "cand") { c.kind = "extra"; c.note = ""; } });
   }
 
@@ -283,13 +315,27 @@
     return learnPattern(v);
   }
   function roundPos(p) { return p ? { u: +p.u.toFixed(3), v: +p.v.toFixed(3), w: +p.w.toFixed(3) } : null; }
+  /* Step 0 (labels with two MACs): the person tapped the main MAC. The other becomes the BLE MAC. */
+  function chooseMac(c) {
+    var others = S.codes.filter(function (x) { return x !== c && (x.kind === "macq" || x.kind === "mac") && x.val !== c.val; });
+    S.codes.forEach(function (x) { if (x !== c && x.kind === "macq" && x.val === c.val) { x.kind = "extra"; x.note = "same MAC repeated"; } });
+    c.kind = "mac"; c.note = "taught as the main MAC";
+    var ble = others[0] || null;
+    others.forEach(function (o, i) { o.kind = i === 0 ? "ble" : "extra"; o.note = i === 0 ? "BLE MAC: kept, not uploaded" : "another MAC on the label"; });
+    S.cur.ble = ble ? ble.val : "";
+    S.teach = { stage: "sn", main: c, ble: ble };
+    assign("mac", c.val, c);
+    S.prompt = "Now tap the serial number.";
+    render(); afterManualFix();
+  }
   /* Step 1: the person tapped the serial. If the label has a position frame (a MAC), ask for the model next. */
   function teachLayout(f) {
-    var mac = S.codes.find(function (c) { return c.kind === "mac" && c.used; }) || S.codes.find(function (c) { return c.kind === "mac"; });
+    var t = S.teach || {};
+    var mac = t.main || S.codes.find(function (c) { return c.kind === "mac" && c.used; }) || S.codes.find(function (c) { return c.kind === "mac"; });
     var pos = mac && mac.poly && f.poly ? relPos(mac.poly, f.poly) : null;
     S.codes.forEach(function (x) { if (x !== f && (x.kind === "cand" || x.kind === "sn")) { x.kind = "ign"; x.note = ""; } });
     f.kind = "sn"; f.note = "taught as the serial";
-    S.teach = { sn: f, mac: mac, pos: pos };
+    S.teach = { stage: "sku", sn: f, mac: mac, pos: pos, ble: t.ble || null };
     if (pos) {
       S.prompt = "Now tap the model or SKU barcode, so the log shows which model each box is. No model barcode? Press Skip.";
       render(); afterManualFix(); return;
@@ -298,20 +344,24 @@
   }
   /* Step 2: the model barcode (or none). Save the layout and the box. */
   function finishTeach(skuCode) {
-    var t = S.teach; if (!t) return;
+    var t = S.teach; if (!t || t.stage !== "sku") return;
     S.teach = null; S.prompt = "";
     var f = t.sn, mac = t.mac, pos = t.pos;
     var re = pos ? loosePattern(f.v) : learnPattern(f.v);
     var macHex = mac ? macFromAny(mac.v) : null, oui = macHex ? macHex.slice(0, 6) : "";
     var sku = skuCode && mac && mac.poly && skuCode.poly ? { fmt: skuCode.format || "", pos: roundPos(relPos(mac.poly, skuCode.poly)) } : null;
+    var mac2 = t.ble && mac && mac.poly && t.ble.poly ? { pos: roundPos(relPos(mac.poly, t.ble.poly)) } : null;
+    var bleOui = t.ble ? t.ble.val.slice(0, 6) : "";
     var same = layouts().find(function (L) {
       return L.re === re && (L.fmt || "") === (f.format || "") && !L.pos === !pos && (!pos || Math.hypot(L.pos.u - pos.u, L.pos.v - pos.v) <= POS_TOL);
     });
     if (same) {
       if (oui && (same.ouis || (same.ouis = [])).indexOf(oui) < 0) same.ouis.push(oui);
       if (sku) { same.sku = sku; same.skuExample = skuCode.v; }
+      if (mac2) { same.mac2 = mac2; if ((same.bleOuis || (same.bleOuis = [])).indexOf(bleOui) < 0) same.bleOuis.push(bleOui); }
     } else layouts().push({ id: Date.now().toString(36), re: re, fmt: f.format || "", pos: roundPos(pos), ouis: oui ? [oui] : [],
-                            example: f.v, sku: sku, skuExample: skuCode ? skuCode.v : "", name: "", created: Date.now() });
+                            example: f.v, sku: sku, skuExample: skuCode ? skuCode.v : "", mac2: mac2, bleOuis: bleOui ? [bleOui] : [],
+                            name: "", created: Date.now() });
     persist(); renderLayouts();
     if (skuCode) { skuCode.kind = "model"; skuCode.note = "taught as the model / SKU"; S.cur.model = skuCode.v; }
     assign("sn", f.v, f);
@@ -327,7 +377,8 @@
       var vv = Math.abs(L.pos.v) < 0.1 ? "" : L.pos.v > 0 ? "below" : "above";
       where = (vv && h ? vv + " and to the " + h + " of" : vv ? vv : h ? "to the " + h + " of" : "next to") + " the MAC";
     } else where = "no position (taught from the keyboard scanner)";
-    var model = L.sku ? " \u00b7 model from the barcode " + (L.skuExample ? "like " + L.skuExample : "") : " \u00b7 no model barcode";
+    var model = (L.sku ? " \u00b7 model from the barcode " + (L.skuExample ? "like " + L.skuExample : "") : " \u00b7 no model barcode") +
+      (L.mac2 ? " \u00b7 second MAC kept as BLE MAC" : "");
     return { title: "Serial like " + L.example, detail: n + " " + shape + (L.fmt ? ", " + L.fmt : "") + ", " + where + model +
              ((L.ouis || []).length ? " \u00b7 MAC starts " + L.ouis.map(function (o) { return o.match(/.{2}/g).join(":"); }).join(", ") : "") };
   }
@@ -417,7 +468,7 @@
     svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
     showOverlay(true);
     var fs = Math.max(14, Math.round(Math.min(w, h) / 32));
-    var short = { mac: "MAC", sn: "S/N", cand: "S/N?", model: "MODEL", ign: "", extra: "", unk: "" };
+    var short = { mac: "MAC", ble: "BLE", macq: "MAC?", sn: "S/N", cand: "S/N?", model: "MODEL", ign: "", extra: "", unk: "" };
     svg.innerHTML = codes.filter(function (c) { return c.poly; }).map(function (c) {
       var pts = c.poly.map(function (p) { return Math.round(p.x) + "," + Math.round(p.y); }).join(" ");
       var lx = Math.min.apply(null, c.poly.map(function (p) { return p.x; })), ly = Math.min.apply(null, c.poly.map(function (p) { return p.y; }));
@@ -483,7 +534,7 @@
       draw(wctx);
       var items = await decodeCanvas(work, wctx, LIVE_OPTS);
       var pre = analyze(items);
-      if (items.length && (!pre.mac || (!pre.sn && !pre.ambiguous) || (pre.modelExpected && !pre.model))) {
+      if (items.length && (!pre.mac || (!pre.sn && !pre.ambiguous && !pre.macAsk) || (pre.modelExpected && !pre.model) || (pre.bleExpected && !pre.ble))) {
         /* Something is missing: look again at just the label area, magnified, to catch small or thin barcodes. */
         var more = await decodeRegion(work, items, 2);
         var have = {}; items.forEach(function (it) { have[it.text] = 1; });
@@ -492,34 +543,43 @@
       live.frames.push(performance.now() - t0); if (live.frames.length > 10) live.frames.shift();
       if (live.frozen) return;
       var a = analyze(items);
-      a.codes.forEach(function (c, i) { c.id = "live" + i; if (c === a.model) c.kind = "model"; });
+      a.codes.forEach(function (c, i) {
+        c.id = "live" + i;
+        if (c === a.model) c.kind = "model";
+        else if (c === a.ble) c.kind = "ble";
+        else if (a.macAsk && c.kind === "mac") c.kind = "macq";
+      });
       drawOverlay(w, h, a.codes);
       var logged = a.mac && isLogged(a.mac.val);
       var noModel = a.sn && a.modelExpected && !a.model;
+      var noBle = a.sn && a.bleExpected && !a.ble;
+      var asking = a.ambiguous || a.macAsk;
       /* Untrained labels are asked about only once the same codes are seen in 3 frames; a missing model
          barcode gets a few extra frames before the box is saved without it. */
-      var key = a.mac && (a.sn || a.ambiguous) && !logged
-        ? a.mac.val + "|" + (a.sn ? a.sn.val + "|" + (a.model ? a.model.v : "") : "?" + a.sns.map(function (c) { return c.v; }).sort().join(",")) : "";
+      var key = a.mac && (a.sn || asking) && !logged
+        ? a.mac.val + "|" + (a.sn ? a.sn.val + "|" + (a.model ? a.model.v : "") + "|" + (a.ble ? a.ble.val : "")
+                                  : "?" + a.macs.map(function (c) { return c.val; }).sort().join(",") + "?" + a.sns.map(function (c) { return c.v; }).sort().join(",")) : "";
       var ms = Math.round(live.frames.reduce(function (x, y) { return x + y; }, 0) / live.frames.length);
       var speed = "  \u00b7 " + ms + " ms/frame";
       if (!items.length) badge("Looking for a label…" + speed);
       else if (logged) badge("Already logged " + fmtMac(a.mac.val) + ". Next box." + speed);
       else if (!a.mac) badge(items.length + " codes, no MAC yet. Get closer or zoom in." + speed);
-      else if (!a.sn && !a.ambiguous) badge("MAC found, looking for the serial" + (a.waiting ? " where this layout puts it" : "") + "…" + speed);
-      else if (a.ambiguous) badge("New label layout. Hold steady…" + speed);
+      else if (!a.sn && !asking) badge("MAC found, looking for the serial" + (a.waiting ? " where this layout puts it" : "") + "…" + speed);
+      else if (asking) badge("New label layout. Hold steady…" + speed);
       else if (noModel) badge("Looking for the model barcode…" + speed);
+      else if (noBle) badge("Looking for the BLE MAC…" + speed);
       else badge("Hold steady…" + speed);
       if (key) {
         live.streak = key === live.lastKey ? live.streak + 1 : 1; live.lastKey = key;
-        var need = a.ambiguous ? 3 : noModel ? 6 : 2;
+        var need = asking ? 3 : (noModel || noBle) ? 6 : 2;
         if (live.streak >= need) {
           live.streak = 0;
-          var pause = a.ambiguous || $("livePause").checked;
+          var pause = asking || $("livePause").checked;
           if (pause) freezeLive(w, h);
           var saved = processRead(items, { quiet: true });
           drawOverlay(w, h, S.codes);
           if (saved) flashSaved(savedText());
-          if (pause) { badge(saved ? "Saved. Press Next box." : "Tap the serial number's outline. Scanning continues after."); $("liveResume").hidden = false; }
+          if (pause) { badge(saved ? "Saved. Press Next box." : a.macAsk ? "Tap the main MAC's outline. Scanning continues after." : "Tap the serial number's outline. Scanning continues after."); $("liveResume").hidden = false; }
         }
       } else { live.streak = 0; live.lastKey = ""; }
     } catch (e) { badge(e.message); }
@@ -746,18 +806,24 @@
     $("slotModel").classList.toggle("filled", !!m); $("modelVal").classList.toggle("empty", !m);
     $("modelVal").textContent = m || "Not found yet"; $("modelState").textContent = m ? "found" : "optional";
     $("prompt").hidden = !S.prompt; $("prompt").textContent = S.prompt;
-    $("teachSkip").hidden = !S.teach;
+    $("teachSkip").hidden = !(S.teach && S.teach.stage === "sku");
+    var bl = c.ble || "";
+    $("slotBle").classList.toggle("filled", !!bl); $("bleVal").classList.toggle("empty", !bl);
+    $("bleVal").textContent = bl ? fmtMac(bl) : "None"; $("bleState").textContent = bl ? "found" : "if on label";
 
-    var labels = { mac: "MAC", sn: "Serial", model: "Model", ign: "Ignored", extra: "Extra", unk: "Unknown", cand: "Serial?" };
+    var labels = { mac: "MAC", ble: "BLE MAC", macq: "MAC?", sn: "Serial", model: "Model", ign: "Ignored", extra: "Extra", unk: "Unknown", cand: "Serial?" };
     $("codesEmpty").hidden = S.codes.length > 0;
-    var order = { mac: 0, sn: 1, model: 2, cand: 3, extra: 4, unk: 5, ign: 6 };
+    var order = { mac: 0, macq: 0, ble: 1, sn: 2, model: 3, cand: 4, extra: 5, unk: 6, ign: 7 };
     var list = S.codes.slice().sort(function (a, b) { return (a.kind in order ? order[a.kind] : 9) - (b.kind in order ? order[b.kind] : 9); });
     $("codes").innerHTML = list.map(function (f) {
       var status = f.used === "saved" ? "saved" : f.used ? "in box" : "";
       var btns = "";
-      if (S.teach) {
-        if (f !== S.teach.sn && f.kind !== "mac") btns = '<button class="small primary" type="button" data-model="' + f.id + '">This is the model</button>';
-      } else if (!f.used && !S.justSaved && f.kind !== "model") {
+      var st = S.teach && S.teach.stage;
+      if (st === "mac") {
+        if (f.kind === "macq") btns = '<button class="small primary" type="button" data-mainmac="' + f.id + '">Main MAC</button>';
+      } else if (st === "sku") {
+        if (f !== S.teach.sn && f.kind !== "mac" && f.kind !== "ble") btns = '<button class="small primary" type="button" data-model="' + f.id + '">This is the model</button>';
+      } else if (!f.used && !S.justSaved && f.kind !== "model" && f.kind !== "ble") {
         if (macFromAny(f.v) && f.kind !== "mac") btns += '<button class="small" type="button" data-use="mac" data-id="' + f.id + '">Use as MAC</button>';
         if (f.kind !== "mac") {
           btns += '<button class="small" type="button" data-use="sn" data-id="' + f.id + '" title="Put this in the serial slot for this box only">Use as serial</button>';
@@ -784,6 +850,7 @@
         '<td class="copy" data-copy="' + esc(r.mac ? fmtMac(r.mac) : "") + '" title="Click to copy">' + (r.mac ? esc(fmtMac(r.mac)) : '<span style="color:var(--muted)">none</span>') + '</td>' +
         '<td class="copy" data-copy="' + esc(r.sn || "") + '" title="Click to copy">' + (r.sn ? esc(r.sn) : '<span style="color:var(--muted)">none</span>') + '</td>' +
         '<td class="copy model" data-copy="' + esc(r.model || "") + '" title="Click to copy">' + esc(r.model || "") + '</td>' +
+        '<td class="copy ble" data-copy="' + esc(r.ble ? fmtMac(r.ble) : "") + '" title="Click to copy">' + (r.ble ? esc(fmtMac(r.ble)) : "") + '</td>' +
         '<td class="num">' + fmtTime(r.t) + '</td><td>' + flags + '</td>' +
         '<td class="acts"><button class="small" type="button" data-swap="' + r.id + '">Swap</button><button class="small danger" type="button" data-del="' + r.id + '">Delete</button></td></tr>';
     }).join("");
@@ -800,14 +867,18 @@
     var id = p.dataset.id; var c = S.codes.find(function (x) { return String(x.id) === id; });
     if (!c) return;
     /* While a new layout is being taught, tapping an outline answers the question directly. */
-    if (S.teach) { if (c !== S.teach.sn && c.kind !== "mac") finishTeach(c); return; }
-    if (S.prompt && c.kind !== "mac" && !c.used) { teachLayout(c); render(); return; }
+    var st = S.teach && S.teach.stage;
+    if (st === "mac") { if (c.kind === "macq" || c.kind === "mac") chooseMac(c); return; }
+    if (st === "sn") { if (c.kind !== "mac" && c.kind !== "ble" && c.kind !== "macq") { teachLayout(c); render(); } return; }
+    if (st === "sku") { if (c !== S.teach.sn && c.kind !== "mac" && c.kind !== "ble") finishTeach(c); return; }
     selectCode(c.id);
   });
   $("codes").addEventListener("click", function (e) {
     var l = e.target.closest("button[data-learn]");
     var find = function (id) { return S.codes.find(function (x) { return String(x.id) === id; }); };
     if (l) { var lf = find(l.dataset.learn); if (lf) { teachLayout(lf); render(); } return; }
+    var mm = e.target.closest("button[data-mainmac]");
+    if (mm) { var mc = find(mm.dataset.mainmac); if (mc) chooseMac(mc); return; }
     var md = e.target.closest("button[data-model]");
     if (md) { var mf = find(md.dataset.model); if (mf) finishTeach(mf); return; }
     var b = e.target.closest("button[data-use]");
@@ -877,7 +948,7 @@
   function build(sep) {
     var rows = realRows(); if (!rows.length) return null;
     var cell = sep === "," ? csvCell : function (s) { return s == null ? "" : String(s); };
-    return ["MAC", "Serial", "Model", "Scanned"].join(sep) + "\n" + rows.map(function (r) { return [fmtMac(r.mac), r.sn || "", r.model || "", isoLocal(r.t)].map(cell).join(sep); }).join("\n");
+    return ["MAC", "Serial", "Model", "BLE MAC", "Scanned"].join(sep) + "\n" + rows.map(function (r) { return [fmtMac(r.mac), r.sn || "", r.model || "", r.ble ? fmtMac(r.ble) : "", isoLocal(r.t)].map(cell).join(sep); }).join("\n");
   }
   function copy(text, msg) {
     if (!text) { toast("No scanned boxes yet. Example rows aren't exported."); return; }
