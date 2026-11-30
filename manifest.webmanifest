@@ -1,0 +1,14 @@
+{
+  "name": "MAC & Serial Scan Station",
+  "short_name": "Scan Station",
+  "description": "Scan device and box labels with a camera; log MAC addresses, serials and models.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#1C1C1C",
+  "theme_color": "#1C1C1C",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

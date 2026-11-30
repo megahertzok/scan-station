@@ -86,6 +86,8 @@ namespace ScanStation
         const int EVT_BARCODE = 1, EVT_IMAGE = 2, EVT_VIDEO = 4;
         static long lastFrameTicks = 0;         // when the last video frame arrived
         static long lastSentTicks = 0;
+        static long lastLiveTicks = 0;          // last "live on" request from the page
+        static int listenPort = 0;
         static volatile bool reentered = true;  // re-entered video mode since frames stopped
         static volatile bool liveHeld = false;  // the page asked us to hold the trigger (continuous live view)
 
@@ -115,7 +117,9 @@ namespace ScanStation
             st.SetApartmentState(ApartmentState.MTA);   // CoreScanner events arrive without a message loop on an MTA thread
             st.Start();
             listener = new TcpListener(IPAddress.Loopback, port);
-            listener.Start();
+            listenPort = port;
+            try { listener.Start(); }
+            catch (SocketException) { throw new InvalidOperationException("Port " + port + " is already in use. Scan Station may already be running: look for another helper window, or start this one with -Port 8738."); }
             Thread ht = new Thread(AcceptLoop); ht.IsBackground = true; ht.Start();
             Thread pt = new Thread(PingLoop); pt.IsBackground = true; pt.Start();
             Log("Scan Station is running at http://localhost:" + port + "/  (Ctrl+C or close this window to stop)");
@@ -148,6 +152,13 @@ namespace ScanStation
                 int tick = 0;
                 while (running)
                 {
+                    // The page repeats "live on" every few seconds. If that stops (tab closed, PC asleep), let go of the trigger.
+                    if (liveHeld && DateTime.UtcNow.Ticks - lastLiveTicks > TimeSpan.TicksPerSecond * 12)
+                    {
+                        liveHeld = false;
+                        try { Exec(OPC_RELEASE_TRIGGER); } catch { }
+                        Log("Live view stopped: the page is no longer asking for it.");
+                    }
                     if (tick++ % 8 == 0) { try { FindScanner(); } catch (Exception e) { Log("Scanner check failed: " + e.Message); } }
                     // When the trigger is released the scanner drops back to barcode mode. Once frames stop, put it back in video mode.
                     if (!reentered && scannerId >= 0 && DateTime.UtcNow.Ticks - lastFrameTicks > TimeSpan.TicksPerMillisecond * 800)
@@ -238,7 +249,7 @@ namespace ScanStation
         public static bool SetLive(bool on, out string message)
         {
             if (scannerId < 0) { message = status; return false; }
-            liveHeld = on;
+            liveHeld = on; lastLiveTicks = DateTime.UtcNow.Ticks;
             int st = 0;
             if (on)
             {
@@ -418,16 +429,24 @@ namespace ScanStation
             s.Write(h, 0, h.Length); s.Write(body, 0, body.Length); s.Flush();
         }
 
-        static readonly string[] PageFiles = { "index.html", "app.js", "decoder-worker.js", "vendor/zxing-reader.js", "vendor/zxing_reader.wasm" };
+        static readonly string[] PageFiles = { "index.html", "app.js", "decoder-worker.js", "sw.js", "manifest.webmanifest" };
+        static readonly Regex SafePath = new Regex("^(vendor|icons|layouts)/[A-Za-z0-9_./-]+$");
+        static bool IsPageFile(string rel)
+        {
+            if (Array.IndexOf(PageFiles, rel) >= 0) return true;
+            return SafePath.IsMatch(rel) && rel.IndexOf("..") < 0 && !rel.EndsWith(".md", StringComparison.OrdinalIgnoreCase);
+        }
 
         static readonly Dictionary<string, string> Mime = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) {
             { ".html", "text/html; charset=utf-8" }, { ".js", "text/javascript; charset=utf-8" }, { ".css", "text/css; charset=utf-8" },
             { ".wasm", "application/wasm" }, { ".png", "image/png" }, { ".jpg", "image/jpeg" }, { ".svg", "image/svg+xml" },
-            { ".json", "application/json" }, { ".txt", "text/plain; charset=utf-8" }, { ".ico", "image/x-icon" } };
+            { ".json", "application/json" }, { ".txt", "text/plain; charset=utf-8" }, { ".ico", "image/x-icon" },
+            { ".woff2", "font/woff2" }, { ".webmanifest", "application/manifest+json" } };
 
         static void Handle(object o)
         {
             TcpClient c = (TcpClient)o;
+            c.SendTimeout = 5000;   // a stuck browser tab must not block the video stream for everyone else
             bool keepOpen = false;
             try
             {
@@ -442,6 +461,13 @@ namespace ScanStation
                 path = Uri.UnescapeDataString(path);
                 string origin = "";
                 foreach (string l in lines) if (l.StartsWith("Origin:", StringComparison.OrdinalIgnoreCase)) origin = l.Substring(7).Trim();
+                string host = "";
+                foreach (string l in lines) if (l.StartsWith("Host:", StringComparison.OrdinalIgnoreCase)) host = l.Substring(5).Trim().ToLowerInvariant();
+                if (host != "localhost:" + listenPort && host != "127.0.0.1:" + listenPort)
+                {   // reached under another name: refuse (protects against DNS rebinding)
+                    Send(s, "403 Forbidden", "text/plain", Encoding.UTF8.GetBytes("Open http://localhost:" + listenPort + "/ instead."), "");
+                    return;
+                }
                 string cors = CorsHeaders(origin);
                 if (origin.Length > 0 && cors.Length == 0 && !origin.StartsWith("http://localhost:") && !origin.StartsWith("http://127.0.0.1:"))
                 {   // another website is calling: refuse
@@ -482,9 +508,9 @@ namespace ScanStation
                     return;
                 }
 
-                // static files: only the page's own files, and only when the helper sits in the scan-station folder
+                // static files: only the page's own files (and its vendor, icons and layouts folders), and only when the helper sits in the scan-station folder
                 string rel = path == "/" ? "index.html" : path.TrimStart('/');
-                if (webRoot == null || Array.IndexOf(PageFiles, rel) < 0)
+                if (webRoot == null || !IsPageFile(rel))
                 { Send(s, "404 Not Found", "text/plain", Encoding.UTF8.GetBytes("Not found"), ""); return; }
                 string full = Path.Combine(webRoot, rel.Replace('/', '\\'));
                 if (!File.Exists(full)) { Send(s, "404 Not Found", "text/plain", Encoding.UTF8.GetBytes("Not found"), ""); return; }
@@ -514,12 +540,19 @@ $webRoot = $null
 foreach ($dir in @((Split-Path -Parent $PSScriptRoot), $PSScriptRoot)) {
   if ((Test-Path (Join-Path $dir "index.html")) -and (Test-Path (Join-Path $dir "app.js")) -and (Test-Path (Join-Path $dir "decoder-worker.js"))) { $webRoot = $dir; break }
 }
-[ScanStation.Server]::Start($Port, $webRoot, $AllowOrigin)
+try { [ScanStation.Server]::Start($Port, $webRoot, $AllowOrigin) }
+catch {
+  Write-Host ""
+  $err = $_.Exception; if ($err.InnerException) { $err = $err.InnerException }
+  Write-Host $err.Message -ForegroundColor Red
+  Read-Host "Press Enter to close"
+  exit 1
+}
 if ($webRoot) { $pageUrl = "http://localhost:$Port/#imager" }
 else {
   $pageUrl = "https://megahertzok.github.io/scan-station/#imager"
   Write-Host "The page files aren't next to this script, so use the online copy: $pageUrl"
-  Write-Host "In its DS3678 imager tab, leave the address blank (or http://localhost:$Port) and press Connect."
+  Write-Host "Choose Zebra SNAPI imager as the Source there, leave the address blank (or http://localhost:$Port) and press Connect."
 }
 if (-not $NoBrowser) { Start-Process $pageUrl }
 try { while ($true) { Start-Sleep -Seconds 1 } }

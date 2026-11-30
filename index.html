@@ -5,12 +5,20 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#1C1C1C">
 <title>MAC &amp; Serial Scan Station</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&display=swap">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Scan Station">
 <style>
+@font-face { font-family: "IBM Plex Sans"; font-weight: 400; font-display: swap; src: url(vendor/fonts/ibm-plex-sans-latin-400-normal.woff2) format("woff2"); }
+@font-face { font-family: "IBM Plex Sans"; font-weight: 500; font-display: swap; src: url(vendor/fonts/ibm-plex-sans-latin-500-normal.woff2) format("woff2"); }
+@font-face { font-family: "IBM Plex Sans"; font-weight: 600; font-display: swap; src: url(vendor/fonts/ibm-plex-sans-latin-600-normal.woff2) format("woff2"); }
+@font-face { font-family: "IBM Plex Sans"; font-weight: 700; font-display: swap; src: url(vendor/fonts/ibm-plex-sans-latin-700-normal.woff2) format("woff2"); }
+@font-face { font-family: "JetBrains Mono"; font-weight: 500 600; font-display: swap; src: url(vendor/fonts/jetbrains-mono-latin-500-normal.woff2) format("woff2"); }
+@font-face { font-family: "JetBrains Mono"; font-weight: 700; font-display: swap; src: url(vendor/fonts/jetbrains-mono-latin-700-normal.woff2) format("woff2"); }
 /* Layout: a dark app bar over a light work surface (HPE-style colour and layout conventions; no HPE marks).
-   Left column = the live view with every barcode outlined, then the box in hand. Right column = the log. */
+   Left column = the live view with every barcode outlined, then the current device. Right column = the log. */
 :root {
   --bg: #F7F7F7; --surface: #FFFFFF; --sunk: #F2F2F2; --ink: #1A1A1A; --muted: #6F6F6F; --line: #E0E0E0;
   --bar: #1C1C1C; --bar-ink: #FFFFFF; --bar-muted: #BBBBBB;
@@ -67,7 +75,7 @@ button:hover { background: var(--sunk); }
 button.primary { background: var(--brand); border-color: var(--brand); color: var(--on-brand); }
 button.primary:hover { filter: brightness(1.06); background: var(--brand); }
 button.danger { color: var(--bad); border-color: var(--bad); }
-button.small { padding: 3px 12px; font-size: 0.8rem; border-width: 1.5px; }
+button.small, .btn.small { padding: 3px 12px; font-size: 0.8rem; border-width: 1.5px; }
 button:disabled { opacity: .5; cursor: default; }
 button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 select, input[type=text] { font: inherit; font-size: 0.9rem; padding: 6px 10px; border-radius: var(--r); border: 1px solid var(--line); background: var(--surface); color: var(--ink); min-width: 0; }
@@ -90,6 +98,10 @@ select, input[type=text] { font: inherit; font-size: 0.9rem; padding: 6px 10px; 
 .stage .placeholder b { font-size: 1.05rem; color: #fff; }
 .stage .badge { position: absolute; left: 10px; top: 10px; right: 10px; width: fit-content; max-width: calc(100% - 20px); background: rgba(0,0,0,.66); color: #fff; font-size: 0.8rem; padding: 4px 11px; border-radius: 999px; }
 .stage .savedbar { position: absolute; left: 0; right: 0; bottom: 0; background: rgba(1,169,130,.94); color: #0B1F18; font-family: var(--f-mono); font-size: 0.9rem; font-weight: 700; padding: 9px 12px; text-align: center; overflow-wrap: anywhere; }
+.stage .savedbar { display: flex; align-items: center; justify-content: center; gap: 12px; flex-wrap: wrap; font-size: 1.05rem; }
+.stage .savedbar button { background: #0B1F18; border-color: #0B1F18; color: #fff; font-family: var(--f-body); }
+.stage .bigcount { position: absolute; right: 10px; top: 10px; min-width: 2.2em; text-align: center; background: rgba(0,0,0,.66); color: #fff; font-family: var(--f-mono); font-weight: 700; font-size: 2rem; line-height: 1; padding: 8px 12px; border-radius: 12px; }
+.stage .badge { max-width: calc(100% - 110px); }
 .stage.saved { animation: savedflash .7s ease-out; }
 @keyframes savedflash { from { box-shadow: inset 0 0 0 8px #01A982; } to { box-shadow: inset 0 0 0 0 rgba(1,169,130,0); } }
 .poly { fill: rgba(255,255,255,.06); stroke-width: 3; vector-effect: non-scaling-stroke; cursor: pointer; stroke: #8A8A8A; }
@@ -99,6 +111,7 @@ select, input[type=text] { font: inherit; font-size: 0.9rem; padding: 6px 10px; 
 .poly.macq { stroke: #FFAA15; fill: rgba(255,170,21,.16); stroke-dasharray: 8 5; }
 .poly.model { stroke: #A87BFF; fill: rgba(168,123,255,.18); }
 .poly.cand { stroke: #FFAA15; fill: rgba(255,170,21,.16); stroke-dasharray: 8 5; }
+.hit { fill: transparent; stroke: transparent; stroke-width: 28; vector-effect: non-scaling-stroke; pointer-events: all; cursor: pointer; }
 .poly.sel { stroke-width: 5; fill: rgba(255,255,255,.22); }
 .plabel { font-family: var(--f-mono); font-weight: 700; paint-order: stroke; stroke: rgba(0,0,0,.8); stroke-width: 4px; fill: #fff; pointer-events: none; }
 
@@ -114,7 +127,7 @@ select, input[type=text] { font: inherit; font-size: 0.9rem; padding: 6px 10px; 
 .promptrow { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .prompt { margin: 0; flex: 1 1 260px; padding: 10px 14px; border-radius: var(--r); background: var(--warn-soft); color: var(--ink); border-left: 4px solid var(--warn-line); font-size: 0.92rem; }
 
-/* Box in hand */
+/* Current device */
 .slots { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; }
 .slot { border: 2px dashed var(--line); border-radius: 8px; padding: 10px 14px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .slot.filled { border-style: solid; border-color: var(--mac); background: var(--mac-soft); }
@@ -157,6 +170,27 @@ select, input[type=text] { font: inherit; font-size: 0.9rem; padding: 6px 10px; 
 /* Log */
 .stats { display: flex; gap: 16px; flex-wrap: wrap; font-size: 0.85rem; color: var(--muted); }
 .stats b { color: var(--ink); font-variant-numeric: tabular-nums; }
+.batch { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; font-size: 0.85rem; color: var(--muted); }
+.batch input { flex: 1 1 160px; }
+.batch select { max-width: 100%; }
+body.noble .blecol, body.noble #slotBle { display: none; }
+tr.editing input { width: 100%; min-width: 9ch; font-family: var(--f-mono); font-size: 0.82rem; padding: 4px 6px; }
+.lfields { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
+.lfields .lname { flex: 1 1 220px; margin-top: 0 !important; max-width: none !important; }
+dialog { border: 0; border-radius: 12px; padding: 14px; background: var(--surface); color: var(--ink); max-width: min(94vw, 900px); }
+dialog::backdrop { background: rgba(0,0,0,.6); }
+dialog img { display: block; max-width: 100%; max-height: 74vh; border-radius: 6px; }
+dialog .cap { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 10px; font-family: var(--f-mono); font-size: 0.85rem; }
+.dbody a { color: var(--brand-ink); font-weight: 600; }
+.dbody ol { margin: 0; padding-left: 1.3rem; display: flex; flex-direction: column; gap: 6px; }
+/* Fingers and gloves: bigger targets on touch screens */
+@media (pointer: coarse) {
+  button, .btn { min-height: 42px; padding: 8px 18px; }
+  button.small, .btn.small { min-height: 40px; padding: 6px 14px; font-size: 0.86rem; }
+  select, input[type=text] { min-height: 42px; }
+  .check input { width: 22px; height: 22px; }
+  td { padding-block: 9px; }
+}
 .store { margin: 0; padding: 10px 14px; border-radius: var(--r); font-size: 0.86rem; background: var(--sunk); border-left: 4px solid var(--line); }
 .store.warn { background: var(--warn-soft); border-left-color: var(--warn-line); }
 .store.ok { background: var(--brand-soft); border-left-color: var(--brand); }
@@ -204,7 +238,7 @@ code { font-family: var(--f-mono); font-size: 0.86em; background: var(--sunk); p
   <div class="in">
     <svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true"><g fill="none" stroke="#01A982" stroke-width="2.4" stroke-linecap="round"><path d="M3 9V4h5M20 4h5v5M25 19v5h-5M8 24H3v-5"/></g><g fill="#FFFFFF"><rect x="8" y="9" width="1.8" height="10"/><rect x="11" y="9" width="1" height="10"/><rect x="13.4" y="9" width="2.2" height="10"/><rect x="17" y="9" width="1" height="10"/><rect x="19" y="9" width="1.4" height="10"/></g></svg>
     <h1>MAC &amp; Serial Scan Station</h1>
-    <p>Point the camera at a box label. The MAC, serial and model are picked out and logged.</p>
+    <p>Point the camera at a device or box label. The MAC, serial and model are picked out and logged.</p>
     <span class="count" id="barCount"></span>
   </div>
 </header>
@@ -219,7 +253,8 @@ code { font-family: var(--f-mono); font-size: 0.86em; background: var(--sunk); p
           <svg id="overlay" hidden></svg>
           <div class="placeholder" id="placeholder"></div>
           <span class="badge" id="badge" hidden></span>
-          <div class="savedbar" id="savedBar" hidden></div>
+          <span class="bigcount" id="bigCount" hidden aria-label="Devices in this batch"></span>
+          <div class="savedbar" id="savedBar" role="status" aria-live="polite" hidden><span id="savedText"></span><button id="undoBtn" class="small" type="button">Undo</button></div>
         </div>
 
         <div class="controls">
@@ -240,13 +275,14 @@ code { font-family: var(--f-mono); font-size: 0.86em; background: var(--sunk); p
             <span id="kbStatus" class="pill paused"><span class="dot"></span><span id="kbText">Click the page to receive scans</span></span>
             <input id="kbInput" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Or type a code and press Enter" aria-label="Type a code">
           </div>
-          <button id="liveResume" class="primary" type="button" hidden>Next box</button>
+          <button id="liveResume" class="primary" type="button" hidden>Next</button>
+          <button id="teachNow" type="button" hidden title="Freeze the picture and teach this label's layout">Teach this label</button>
           <span class="spacer"></span>
-          <label class="check" id="liveOpts"><input id="livePause" type="checkbox"> Pause after each box</label>
+          <label class="check" id="liveOpts"><input id="livePause" type="checkbox"> Pause after each device</label>
           <label class="srcpick">Source
             <select id="source">
               <option value="camera">Camera</option>
-              <option value="imager">Zebra SNAPI imager</option>
+              <option value="imager">Zebra SNAPI imager (Windows)</option>
               <option value="keyboard">Keyboard scanner</option>
             </select>
           </label>
@@ -255,12 +291,13 @@ code { font-family: var(--f-mono); font-size: 0.86em; background: var(--sunk); p
         <div class="promptrow">
           <p id="prompt" class="prompt" role="alert" hidden></p>
           <button id="teachSkip" type="button" hidden>Skip</button>
+          <button id="teachNoSn" type="button" hidden>No serial number</button>
         </div>
       </section>
 
       <section class="panel" aria-labelledby="boxH">
         <div class="panel-head">
-          <h2 id="boxH">Box in hand</h2>
+          <h2 id="boxH">Current device</h2>
           <div class="row-actions">
             <button id="swapCur" class="small" type="button">Swap</button>
             <button id="saveCur" class="small" type="button">Save as is</button>
@@ -281,7 +318,7 @@ code { font-family: var(--f-mono); font-size: 0.86em; background: var(--sunk); p
           <div class="slot ble" id="slotBle">
             <div class="slot-label"><span>BLE MAC</span><span id="bleState">if on label</span></div>
             <div class="slot-value empty" id="bleVal">None</div>
-            <div class="slot-meta">Kept for reference, not uploaded</div>
+            <div class="slot-meta">For reference, not uploaded</div>
           </div>
           <div class="slot model" id="slotModel">
             <div class="slot-label"><span>Model / SKU</span><span id="modelState">optional</span></div>
@@ -298,8 +335,13 @@ code { font-family: var(--f-mono); font-size: 0.86em; background: var(--sunk); p
     <div class="col">
       <section class="panel" aria-labelledby="logH">
         <div class="panel-head">
-          <h2 id="logH">Scanned boxes</h2>
+          <h2 id="logH">Scanned devices</h2>
           <div class="stats" id="stats"></div>
+        </div>
+        <div class="batch">
+          <label for="batchName">Batch</label>
+          <input id="batchName" type="text" placeholder="Batch or job name for new scans (optional)" autocomplete="off">
+          <label id="batchViewWrap" hidden>Show <select id="batchView"></select></label>
         </div>
         <p class="store" id="storeState" role="status"></p>
         <div class="exports">
@@ -314,15 +356,17 @@ code { font-family: var(--f-mono); font-size: 0.86em; background: var(--sunk); p
           <span class="lbl">Import file for</span>
           <button id="dlAruba" class="small" type="button" title="Serial_No, MAC_Address">Aruba Central</button>
           <button id="dlExtreme" class="small" type="button" title="SerialNumber">ExtremeCloud IQ</button>
+          <button id="dlPhotos" class="small" type="button" hidden>Photos (.zip)</button>
         </div>
         <div class="tablewrap">
           <table>
-            <thead><tr><th>#</th><th>MAC</th><th>Serial</th><th>Model</th><th>BLE MAC</th><th>Time</th><th></th><th></th></tr></thead>
+            <thead><tr><th>#</th><th>MAC</th><th>Serial</th><th>Model</th><th class="blecol">BLE MAC</th><th>Time</th><th></th><th></th></tr></thead>
             <tbody id="rows"></tbody>
           </table>
         </div>
         <textarea id="copybox" hidden readonly aria-label="Copied text"></textarea>
-        <p class="empty-note">Click any value to copy just that value.</p>
+        <p class="empty-note" id="logEmpty" hidden>No devices in this batch yet.</p>
+        <p class="empty-note">Tap any value to copy it. Edit fixes a row by hand.</p>
       </section>
     </div>
   </div>
@@ -332,39 +376,63 @@ code { font-family: var(--f-mono); font-size: 0.86em; background: var(--sunk); p
     <div class="dbody">
       <h3>Camera</h3>
       <ul>
-        <li>Press Start camera once and allow camera access. Then move from box to box: when the MAC and serial (and model, if the layout has one) are read in consecutive frames, the box is saved with a beep and a green bar, and scanning carries on.</li>
-        <li>A box already in the log is skipped, so leaving it in view doesn't log it twice.</li>
+        <li>Press Start camera once and allow camera access. Then move from label to label, on boxes or on the devices themselves. When the MAC and serial read the same in two frames in a row, the device is saved with a beep, a buzz and a green bar, and scanning carries on.</li>
+        <li>Several labels in view are all saved, each as its own device. A device already in the log is skipped.</li>
+        <li><b>Undo</b> on the green bar removes what was just saved. <b>Edit</b> in the log fixes a row by hand.</li>
         <li>Use Zoom (on phones that offer it) rather than holding the phone very close, and Light in dim spots.</li>
-        <li>Live camera needs HTTPS (the GitHub Pages copy) or <code>localhost</code>.</li>
+        <li>Live camera needs HTTPS or <code>localhost</code>.</li>
       </ul>
       <h3>Teaching a new label layout</h3>
       <ul>
-        <li>The first box of a layout freezes with possible serials outlined in dashed yellow. Tap the serial.</li>
-        <li>If the label has two MAC addresses (a device label with a BLE MAC, for example), you're asked to tap the main MAC first. The other is logged in the BLE MAC column, for reference only: it isn't in the Aruba Central or ExtremeCloud IQ import files.</li>
-        <li>Then tap the model or SKU barcode, or press Skip if the label has none. Both are remembered by where they sit relative to the MAC barcode, at any distance or angle.</li>
-        <li>Layouts are listed under Matching rules. Give a layout a model name there to log boxes that have no model barcode. Forget a layout to teach it again.</li>
+        <li>The first label of a layout freezes with possible serials outlined in dashed orange. Tap the serial.</li>
+        <li>If the label has two MAC addresses (a BLE MAC, for example), you're asked to tap the main MAC first. The other is logged in the BLE MAC column for reference; it isn't in the import files. Turn BLE MAC capture off under Matching rules if you don't want it.</li>
+        <li>Then tap the model or SKU barcode, or press Skip. Everything is remembered by where it sits relative to the MAC barcode, at any distance or angle.</li>
+        <li>If the label has a MAC but no serial barcode, press <b>No serial number</b>; devices with that MAC prefix are then logged by MAC alone.</li>
+        <li>If a label is in view but nothing happens for a few seconds, press <b>Teach this label</b>.</li>
+        <li>Teach one label at a time: keep other labels out of view while teaching.</li>
       </ul>
-      <h3>Zebra SNAPI imager</h3>
+      <h3>Layouts and setup files</h3>
       <ul>
-        <li>Needs the Scan Station helper (in the <code>helper</code> folder of the repository) running on the PC, and the scanner in "USB SNAPI with Imaging" mode. See the README.</li>
-        <li>Connect, then hold the trigger to stream the scanner's view, or press Start live view to keep it streaming without holding the trigger. Boxes are read and saved the same way as with the camera.</li>
+        <li>Trained layouts are listed under Matching rules. Give each a name, and a model to log when the label has no model barcode.</li>
+        <li><b>Download setup</b> saves your layouts and matching rules as one file. <b>Load setup</b> brings them back after browser data is cleared, or onto another phone or PC.</li>
+      </ul>
+      <h3>Batches</h3>
+      <ul>
+        <li>Type a batch or job name above the log and new scans go into it. Download, the import files and Clear work on the batch being shown.</li>
       </ul>
       <h3>Where your scans are kept</h3>
       <ul>
-        <li>Scans and trained layouts are stored in this browser's local storage, on this device only. Nothing is sent to a server, and nobody else can see them.</li>
+        <li>Scans, layouts and photos are stored in this browser, on this device only. Nothing is sent to a server, and nobody else can see them.</li>
         <li>They stay when you close the page or restart the device. They are erased if you clear browsing data or site data, and a private or incognito window forgets them when it closes.</li>
-        <li>Safari (including every browser on iPhone) may also erase a site's data if the site isn't opened for 7 days.</li>
-        <li>A phone and a PC keep separate logs. Press <b>Download CSV</b> when you finish a batch; the counter above the buttons shows how many boxes haven't been downloaded yet.</li>
+        <li>Safari (every browser on iPhone) may erase a site's data if the site isn't opened for 7 days. A copy added to the Home Screen is exempt, but keeps its own separate log.</li>
+        <li>Press <b>Download CSV</b> when you finish a batch. The counter above the buttons shows how many devices haven't been downloaded yet.</li>
+      </ul>
+      <h3>Use it like an app, also offline</h3>
+      <ul>
+        <li>On a phone, use the browser's <b>Add to Home Screen</b> (Share menu on iPhone, the menu button on Android). The page then opens full screen and works without a connection.</li>
       </ul>
       <h3>Import files</h3>
       <ul>
-        <li><b>Aruba Central</b>: <code>Serial_No</code> and <code>MAC_Address</code> (MAC as <code>11:22:33:44:AA:BB</code>). Boxes without a MAC are left out.</li>
+        <li><b>Aruba Central</b>: <code>Serial_No</code> and <code>MAC_Address</code> (MAC as <code>11:22:33:44:AA:BB</code>). Devices without a MAC are left out.</li>
         <li><b>ExtremeCloud IQ</b>: <code>SerialNumber</code> only, as its template asks for unused columns to be removed.</li>
-        <li>Each serial appears once, and boxes without a serial are left out; the message after downloading says what was skipped. The files include every box in the log, so clear the log between batches for different vendors.</li>
+        <li>Each serial appears once, and devices without a serial are left out; the message after downloading says what was skipped.</li>
+      </ul>
+      <h3>Zebra SNAPI imager (Windows only)</h3>
+      <p>This uses a Zebra imager scanner, such as the DS3678, as the camera. It needs a Windows PC: Zebra's driver and the helper program don't run on Mac, Linux, phones or tablets. On those, use the Camera source.</p>
+      <ol>
+        <li>Install Zebra's <a href="https://www.zebra.com/us/en/support-downloads/software/scanner-software/corescanner-driver.html" target="_blank" rel="noopener">CoreScanner driver</a> on the PC.</li>
+        <li>Switch the scanner to <b>USB SNAPI with Imaging</b> mode. The easy way is Zebra's free <a href="https://www.zebra.com/us/en/support-downloads/software/scanner-software/123scan-utility.html" target="_blank" rel="noopener">123Scan utility</a>: plug in the scanner, open its configuration and change the USB host type. You can also scan the "SNAPI with Imaging" barcode in the scanner's Product Reference Guide.</li>
+        <li>Download the <a href="https://github.com/megahertzok/scan-station/archive/refs/heads/main.zip" target="_blank" rel="noopener">Scan Station files (ZIP)</a>, unzip them, open the <code>helper</code> folder and double-click <code>Start-ScanStation.cmd</code>. A window opens and stays open; this page opens in your browser.</li>
+        <li>Choose <b>Zebra SNAPI imager</b> as the Source, press Connect, then hold the trigger or press Start live view.</li>
+      </ol>
+      <ul>
+        <li>While the scanner is in SNAPI mode it doesn't type into other programs. To go back, use 123Scan (or the guide's barcode) to set <b>USB HID Keyboard</b>.</li>
+        <li>More detail and troubleshooting: the <a href="https://github.com/megahertzok/scan-station#set-up-the-zebra-snapi-imager-windows-only" target="_blank" rel="noopener">setup guide</a>.</li>
       </ul>
       <h3>Keyboard scanner</h3>
       <ul>
-        <li>The scanner in its normal USB keyboard mode. Turn on Picklist mode so it reads only the code under the aiming dot, then aim at the MAC and the serial one at a time.</li>
+        <li>Any barcode scanner in its normal USB keyboard mode, on any computer. Turn on Picklist mode (in 123Scan, for Zebra scanners) so it reads only the code under the aiming dot, then aim at the MAC and the serial one at a time. Each scan should end with Enter or Tab.</li>
+        <li>Esc clears the current device. Swap and Save as is are for labels read the wrong way round or with only one code.</li>
       </ul>
     </div>
   </details>
@@ -375,7 +443,13 @@ code { font-family: var(--f-mono); font-size: 0.86em; background: var(--sunk); p
       <div class="field" style="grid-column: 1 / -1">
         <span class="lbl">Trained label layouts</span>
         <ul class="codes" id="layouts"></ul>
-        <p class="empty-note" id="layoutsEmpty">None yet. The first box of each layout asks you to tap its serial and model.</p>
+        <p class="empty-note" id="layoutsEmpty">None yet. The first label of each layout asks you to tap its serial and model.</p>
+        <div class="controls">
+          <button id="layoutsSave" class="small" type="button">Download setup</button>
+          <label class="btn small">Load setup<input id="layoutsFile" type="file" accept=".json,application/json" hidden></label>
+          <button id="layoutsLib" class="small" type="button" hidden>Add common layouts</button>
+          <span class="note">A setup file holds your layouts and matching rules. Keep one to restore them after browser data is cleared.</span>
+        </div>
       </div>
       <div class="field">
         <label for="macFormat">MAC format in the log</label>
@@ -415,17 +489,21 @@ code { font-family: var(--f-mono); font-size: 0.86em; background: var(--sunk); p
       </div>
       <div class="field">
         <span class="lbl">Feedback</span>
-        <label class="check"><input id="sound" type="checkbox"> Beep on save and on problems</label>
+        <label class="check"><input id="sound" type="checkbox"> Beep and vibrate on save and on problems</label>
         <label class="check"><input id="dupBlock" type="checkbox"> Don't log duplicates</label>
         <label class="check"><input id="ignRetail" type="checkbox"> Ignore UPC / EAN barcodes in images</label>
+        <label class="check"><input id="captureBle" type="checkbox"> Capture BLE MAC addresses</label>
+        <label class="check"><input id="excelSafe" type="checkbox"> Protect long numbers in Excel downloads</label>
+        <label class="check"><input id="photos" type="checkbox"> Keep a photo of each label</label>
       </div>
     </div>
   </details>
 </div>
+<dialog id="photoDlg"><img id="photoImg" alt="Photo of the scanned label"><div class="cap"><span id="photoCap"></span><button id="photoClose" class="small" type="button">Close</button></div></dialog>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <!-- Bump ?v= on every release so a cached old script is never paired with a new page. -->
 <script src="vendor/zxing-reader.js?v=3.1.6"></script>
-<script src="app.js?v=20261130a"></script>
+<script src="app.js?v=20261130b"></script>
 </body>
 </html>
